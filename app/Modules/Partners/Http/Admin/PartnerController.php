@@ -1,0 +1,120 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Modules\Partners\Http\Admin;
+
+use App\Modules\Identity\Http\Console\UserResource;
+use App\Modules\Identity\Models\User;
+use App\Modules\Partners\Actions\AddPartnerDocument;
+use App\Modules\Partners\Actions\AddPartnerNote;
+use App\Modules\Partners\Actions\ApplyVerificationAction;
+use App\Modules\Partners\Actions\CreatePartner;
+use App\Modules\Partners\Actions\ReviewPartnerDocument;
+use App\Modules\Partners\Actions\UpdatePartner;
+use App\Modules\Partners\Models\ServicePartner;
+use App\Modules\Partners\Queries\PartnerList;
+use App\Shared\Http\Concurrency\VersionCheck;
+use App\Shared\Http\Query\ListQuery;
+use App\Shared\Http\Responses\ApiResponse;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+/** Staff partner screens (`/admin/partners`, spec § 5.3). */
+final class PartnerController
+{
+    /** `GET /admin/partners` — paginated `PartnerRow` (partners.view). */
+    public function index(Request $request): JsonResponse
+    {
+        $page = PartnerList::page(ListQuery::from($request));
+
+        return ApiResponse::paginated($page, function (mixed $p) use ($request): array {
+            assert($p instanceof ServicePartner);
+
+            return (new PartnerRowResource($p))->toArray($request);
+        });
+    }
+
+    /** `GET /admin/partners/{id}` — `PartnerDetail` (partners.view). */
+    public function show(string $id): JsonResponse
+    {
+        return ApiResponse::data(new PartnerDetailResource(self::find($id)));
+    }
+
+    /**
+     * `POST /admin/partners` (partners.manage) → 201 `ServicePartner`. With
+     * `inviteUser` the response also carries `invitedUser` (and
+     * `devInviteToken` in `local`).
+     */
+    public function store(Request $request, CreatePartner $create): JsonResponse
+    {
+        $result = $create(self::actor($request), $request->all());
+
+        $data = (new ServicePartnerResource($result['partner'], 'admin'))->toArray($request);
+        if ($result['invitedUser'] !== null) {
+            $data['invitedUser'] = (new UserResource($result['invitedUser']->refresh()))->toArray($request);
+            if (app()->environment('local')) {
+                $data['devInviteToken'] = $result['inviteToken'];
+            }
+        }
+
+        return ApiResponse::created($data);
+    }
+
+    /** `PATCH /admin/partners/{id}` (partners.manage) — optional If-Unmodified-Since-Version. */
+    public function update(Request $request, string $id, UpdatePartner $update): JsonResponse
+    {
+        $partner = self::find($id);
+        VersionCheck::assert($request, $partner);
+
+        return ApiResponse::data(new ServicePartnerResource($update(self::actor($request), $partner, $request->all()), 'admin'));
+    }
+
+    /** `POST /admin/partners/{id}/verification` `{ action, note? }` (partners.verify). */
+    public function verification(Request $request, string $id, ApplyVerificationAction $apply): JsonResponse
+    {
+        $partner = $apply(self::actor($request), self::find($id), $request->input('action'), $request->input('note'));
+
+        return ApiResponse::data(new ServicePartnerResource($partner, 'admin'));
+    }
+
+    /** `POST /admin/partners/{id}/documents/{documentId}/review` (partners.verify). */
+    public function reviewDocument(Request $request, string $id, string $documentId, ReviewPartnerDocument $review): JsonResponse
+    {
+        $partner = $review(self::actor($request), self::find($id), $documentId, $request->input('status'), $request->input('note'));
+
+        return ApiResponse::data(new ServicePartnerResource($partner, 'admin'));
+    }
+
+    /** `POST /admin/partners/{id}/documents` `{ type, label?, attachmentId }` (partners.manage) → 201. */
+    public function addDocument(Request $request, string $id, AddPartnerDocument $add): JsonResponse
+    {
+        $partner = $add(self::actor($request), self::find($id), $request->all());
+
+        return ApiResponse::created(new ServicePartnerResource($partner, 'admin'));
+    }
+
+    /** `POST /admin/partners/{id}/notes` `{ text }` (partners.view) → 204. */
+    public function addNote(Request $request, string $id, AddPartnerNote $add): JsonResponse
+    {
+        $add(self::actor($request), self::find($id), $request->input('text'));
+
+        return ApiResponse::noContent();
+    }
+
+    private static function find(string $id): ServicePartner
+    {
+        $partner = strlen($id) === 26 ? ServicePartner::query()->find($id) : null;
+        abort_if($partner === null, 404, 'Partner not found.');
+
+        return $partner;
+    }
+
+    private static function actor(Request $request): User
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 401, 'Unauthenticated.');
+
+        return $user;
+    }
+}

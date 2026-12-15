@@ -1,0 +1,12 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    # Design § 11: PHPStan level 8 in CI.
+    level: 8
+    paths:
+        - app
+        - bootstrap/app.php
+        - database
+        - routes
+    tmpDir: storage/phpstan

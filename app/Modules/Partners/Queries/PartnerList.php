@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Modules\Partners\Queries;
+
+use App\Modules\Partners\Domain\AccountStatus;
+use App\Modules\Partners\Domain\VerificationStatus;
+use App\Modules\Partners\Models\ServicePartner;
+use App\Shared\Http\Query\ListQuery;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * `GET /admin/partners` filters (mock `listPartners`, spec § 5.3):
+ * `serviceCategoryId`, `city` (partner city or any service-area city,
+ * case-insensitive), `verification` (one or a comma list), `accountStatus`,
+ * `minRating` (1–5; unrated partners excluded), `search` (business name,
+ * reference, contact name, city). Default sort `businessName asc`.
+ */
+final class PartnerList
+{
+    /** PartnerRow key => column. Figures that are constant in M1 sort by name. */
+    private const SORTS = [
+        'businessName' => 'business_name',
+        'reference' => 'reference',
+        'contactName' => 'contact_name',
+        'city' => 'city',
+        'coverage' => 'city',
+        'verification' => 'verification_status',
+        'accountStatus' => 'account_status',
+        'dailyCapacity' => 'daily_capacity',
+        'rating' => 'rating_avg',
+        'reviewCount' => 'rating_count',
+        'logoColor' => 'logo_color',
+        'activeBookings' => 'business_name',
+        'responseRate' => 'business_name',
+        'avgResponseHours' => 'business_name',
+        'createdAt' => 'created_at',
+    ];
+
+    /** @return LengthAwarePaginator<int, mixed> */
+    public static function page(ListQuery $q): LengthAwarePaginator
+    {
+        $query = ServicePartner::query()->with('services');
+
+        if (($service = $q->string('serviceCategoryId')) !== null) {
+            $query->whereExists(fn ($s) => $s->selectRaw('1')->from('partner_services')
+                ->whereColumn('partner_services.partner_id', 'service_partners.id')
+                ->where('partner_services.service_category_id', $service));
+        }
+
+        if (($city = $q->string('city')) !== null) {
+            self::whereCovers($query, mb_strtolower(trim($city)));
+        }
+
+        $verification = $q->list('verification');
+        if ($verification !== []) {
+            $valid = array_values(array_filter($verification, fn (string $v): bool => VerificationStatus::tryFrom($v) !== null));
+            $query->whereIn('verification_status', $valid === [] ? [''] : $valid);
+        }
+
+        if (($account = $q->string('accountStatus')) !== null) {
+            $query->where('account_status', AccountStatus::tryFrom($account)->value ?? '');
+        }
+
+        $minRating = $q->string('minRating');
+        if ($minRating !== null) {
+            if (! is_numeric($minRating) || (float) $minRating < 0 || (float) $minRating > 5) {
+                throw ValidationException::withMessages(['minRating' => ['Use a rating from 1 to 5.']]);
+            }
+            if ((float) $minRating > 0) {
+                $query->whereNotNull('rating_avg')->where('rating_avg', '>=', (float) $minRating);
+            }
+        }
+
+        if ($q->search !== null) {
+            $like = '%'.addcslashes(mb_strtolower($q->search), '%_\\').'%';
+            $query->where(fn (Builder $w) => $w
+                ->whereRaw('LOWER(business_name) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(reference) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(contact_name) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(city) LIKE ?', [$like]));
+        }
+
+        $q->applySort($query, self::SORTS, 'business_name', 'asc');
+        $query->orderBy('business_name')->orderBy('id');
+
+        return $q->paginate($query);
+    }
+
+    /**
+     * Partner city or a service-area city equals `$city` (lower-cased, trimmed).
+     *
+     * @param  Builder<ServicePartner>  $query
+     */
+    public static function whereCovers(Builder $query, string $city): void
+    {
+        $query->where(function (Builder $w) use ($city): void {
+            $w->whereRaw('LOWER(TRIM(city)) = ?', [$city]);
+            if (DB::getDriverName() === 'pgsql') {
+                $w->orWhereRaw("EXISTS (SELECT 1 FROM jsonb_array_elements(service_areas) AS area WHERE LOWER(TRIM(area->>'city')) = ?)", [$city]);
+            } else {
+                // Other drivers (local tooling only): a coarse match on the JSON text.
+                $w->orWhereRaw('LOWER(service_areas) LIKE ?', ['%"city":"'.addcslashes($city, '%_\\').'"%']);
+            }
+        });
+    }
+}

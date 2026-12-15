@@ -1,0 +1,97 @@
+<?php
+
+/*
+ * CatApp application settings. Values that staff will edit at runtime move to
+ * `system_settings` in a later milestone; these are the defaults.
+ */
+return [
+
+    'blind_index_key' => env('BLIND_INDEX_KEY'),
+
+    'sms' => [
+        // `log` only in M0. MSG91 arrives with the notifications milestone.
+        'driver' => env('SMS_DRIVER', 'log'),
+    ],
+
+    // Design § 6.1 and § 8.
+    'otp' => [
+        'length' => 6,
+        'ttl_seconds' => 300,
+        'resend_seconds' => 30,
+        'max_attempts' => 5,
+        'per_phone_10_min' => 3,
+        'per_phone_day' => 10,
+        'per_ip_hour' => (int) env('OTP_PER_IP_HOUR', 20),
+    ],
+
+    'customer_tokens' => [
+        'ttl_days' => 60,
+    ],
+
+    'mfa' => [
+        'issuer' => env('MFA_ISSUER', 'CatApp Console'),
+    ],
+
+    // Design § 8: type/size limits; signed URLs valid 5 minutes.
+    'uploads' => [
+        'disk' => env('UPLOADS_DISK', 's3_private'),
+        'max_size_mb' => 10,
+        'signed_url_minutes' => 5,
+        // extension => accepted MIME types (checked against the sniffed content)
+        'types' => [
+            'jpg' => ['image/jpeg'],
+            'jpeg' => ['image/jpeg'],
+            'png' => ['image/png'],
+            'webp' => ['image/webp'],
+            'pdf' => ['application/pdf'],
+        ],
+        /*
+         * purpose => surface => allowed visibilities (first one is the default).
+         * Visibility: internal = staff only; customer = staff + that customer;
+         * partner = staff + that partner; shared = everyone with access.
+         */
+        // Console upload purposes that are stored as another purpose.
+        'purpose_aliases' => [
+            'event_category' => 'content_image',
+            'service_category' => 'content_image',
+            'home_content' => 'content_image',
+            'inspiration' => 'content_image',
+            'message' => 'message_attachment',
+            // M1 events (spec § 6.8): the mobile app sends camelCase purpose names today.
+            'eventReference' => 'event_reference',
+            'decorationReference' => 'decoration_reference',
+            'menuReference' => 'menu_reference',
+            'venuePhoto' => 'venue_photo',
+            'supportingDocument' => 'supporting_document',
+            'formField' => 'form_field',
+        ],
+
+        'purposes' => [
+            'payment_proof' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'event_inspiration' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'support_attachment' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'message_attachment' => [
+                'app' => ['customer'],
+                'admin' => ['internal', 'customer', 'partner', 'shared'],
+                'partner' => ['partner'],
+            ],
+            'avatar' => ['app' => ['customer'], 'admin' => ['shared'], 'partner' => ['shared']],
+            'partner_document' => ['partner' => ['internal'], 'admin' => ['internal']],
+            'partner_portfolio' => ['partner' => ['shared'], 'admin' => ['shared', 'internal']],
+            'quotation_attachment' => ['partner' => ['partner'], 'admin' => ['partner', 'internal']],
+            'content_image' => ['admin' => ['shared']],
+            'general' => ['admin' => ['internal', 'customer', 'partner', 'shared']],
+            // M1 events (spec § 6.8): wizard attachments and file/image answers.
+            'event_reference' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'decoration_reference' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'menu_reference' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'venue_photo' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'supporting_document' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'form_field' => ['app' => ['customer'], 'admin' => ['customer', 'internal']],
+            'event_document' => ['admin' => ['internal', 'customer', 'shared']],
+            // The only purpose allowed without signing in (console API_CONTRACT.md).
+            'partner_registration' => ['public' => ['internal']],
+        ],
+    ],
+
+];

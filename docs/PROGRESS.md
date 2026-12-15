@@ -1,0 +1,137 @@
+# CatApp backend progress
+
+Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
+
+| Milestone | Status |
+| --- | --- |
+| **M0 — Foundations** | **Done (14 Dec 2026)**; Docker Compose not yet run (see below) |
+| **M1 — Catalogue & events** | **Done (15 Dec 2026)** |
+| Client integration (console + mobile app) | **Next** |
+| M2 — Sourcing & offers | Not started |
+| M3 — Bookings & money | Not started |
+| M4 — Comms & notifications | Not started |
+| M5 — Insights & hardening | Not started |
+
+## M0 — Foundations
+
+### Verified on 14 Dec 2026 (Windows, native PHP 8.4.28, Composer 2.11, SQLite)
+
+- `composer test`: **82 Pest tests pass** (401 assertions). They cover:
+  - console auth flows: MFA enrolment, MFA, replay, expiry, lockout, suspended and invited users, logout, login rate limit;
+  - customer OTP flow, token sliding and expiry;
+  - guard separation;
+  - idempotency;
+  - version conflicts (409);
+  - OTP rate limits;
+  - uploads;
+  - request id, append-only audit and the response envelope.
+- `composer lint` (Pint) and `composer analyse` (PHPStan/Larastan, level 8) are clean.
+- `php artisan migrate:fresh --seed` and `php artisan catapp:create-user` work.
+- `openapi.yaml` parses, and every `$ref` resolves. It covers the 18 M0 operations.
+
+### Not verified yet
+
+1. **`docker compose up`.** Docker is not installed on the build machine. The user chose to work natively, so the compose stack (php-fpm, nginx, Postgres 16, Redis, MinIO, Mailpit), the Dockerfile and MinIO signed URLs have not been run.
+2. **PostgreSQL: now verified.** Since 14 Dec 2026, local development and the whole suite run on native PostgreSQL 16.16; SQLite is no longer used. The `audit_logs` trigger has its own test.
+
+To check the Docker stack: `docker compose up -d --build`, then `docker compose exec app php artisan migrate --seed` and `docker compose exec app php vendor/bin/pest` with `DB_CONNECTION=pgsql`.
+
+### Decisions made while building M0
+
+These are within the design but were not spelled out in it.
+
+- **TOTP enrolment.** A staff user enrols on their first sign-in: after the password is accepted, the login response includes `mfaEnrollment` (secret and otpauth URI), and the first valid code confirms it. Each code is accepted only once.
+  - Admin "reset MFA" (§ 15 #9) comes with user management in M1.
+- **Idempotency.** Only successful (2xx) responses are stored. A rejected request is not stored, so the client can correct it and retry with the same key.
+  - The same key with a different body gets 422.
+  - A repeat while the first request is still running gets 409.
+- **Version check.** `If-Unmodified-Since-Version` is optional on `PATCH /auth/me`. `VersionCheck::assert(..., required: true)` returns 428 when the header is missing; drafts and event edits in M1 should use it.
+- **OTP limits.** They are counted from `otp_challenges`, so they hold across servers: 30-second resend, 3 per phone per 10 minutes, 10 per phone per day, and 20 per IP per hour (`OTP_PER_IP_HOUR`). Other details:
+  - Wrong code → 422; five wrong → 429; expired, used or replaced → 410.
+  - A new code retires the older ones.
+  - Codes are stored as keyed hashes. Phones are encrypted, with a blind-index hash (`BLIND_INDEX_KEY`).
+- **Customer tokens.** Each device has one live token. It expires after 60 days without use (slid forward at most once a day). Setting `devices.revoked_at` kills the device's token immediately.
+- **Uploads.** A config table (`catapp.uploads.purposes`) says which surface may upload each purpose and with which visibility. Other rules:
+  - The content is sniffed with `finfo`; the client's Content-Type is ignored.
+  - In M0, customers and partners can read only files they uploaded; staff can read any file. Linking files to events and bookings, with visibility-based access, comes with those records.
+  - ClamAV scanning is not built: files are stored as `scan_status = not_scanned`.
+- **Pagination meta** is camelCase (`currentPage`, `perPage`, `total`, `lastPage`), as § 5.2 says. The console needs client change #2 in § 14.
+- **Customer payload.** In M0 the `customer` in the verify response is the sign-in identity only (`id`, `phone`, `status`, `createdAt`). The profile fields arrive with M1's `customers` table.
+- **MSG91.** Only the `log` SMS driver exists. The MSG91 driver comes with notifications (M4), once the DLT templates are registered.
+
+## M1 — Catalogue & events
+
+### Verified on 15 Dec 2026 (Windows, native PHP 8.4.28, PostgreSQL 16.16)
+
+- **Proof test.** `tests/Feature/Events/EndToEndTest.php` proves the milestone outcome: a customer enquiry submitted from the phone appears in the console, where staff can verify it and assign an executive.
+  1. The customer signs in with OTP and creates a draft. Saving it needs `If-Unmodified-Since-Version` (428 without it). Submitting needs an `Idempotency-Key`, and a replay returns the same result.
+  2. Staff with `events.view.all` see the event in `GET /admin/events`. They open the workspace, verify requirements and assign an executive.
+  3. The customer then sees `under_review` in the app.
+- **Checks.**
+  - Pest: **382 tests pass** (2627 assertions, about 3 minutes). That is 83 for M0 and the rest for M1, all on PostgreSQL 16.
+  - Pint is clean, and PHPStan level 8 reports 0 errors, with no ignores and no baseline.
+- **Dev database.** `php artisan migrate` and `php artisan db:seed` were run on it. The dev server answered the public catalogue (13 event types, 16 services) and FAQs (8) with ETag and Cache-Control headers.
+- **API contract.** `openapi.yaml` (0.2.0-m1) has 119 operations, matching `php artisan route:list --path=api` one for one. Every `$ref` resolves, and Redocly lint reports 0 errors (11 style warnings).
+
+### What M1 adds
+
+| Module | Surfaces | Highlights |
+| --- | --- | --- |
+| Catalog | public, admin | Event and service categories. Versioned form schemas: one draft and one published version per key, and published or archived rows are immutable (DB trigger + model guard). `FormAnswerValidator`. Public reads are cached (ETag, 304). |
+| Content | public, admin | Home blocks, inspiration and FAQs. `GET /public/files/{id}` redirects to a signed URL, for shared content and portfolio images only. |
+| Customers | admin, app | CRM records with encrypted phone and email, blind-index hashes and masking without `customers.contact.view`. Duplicate checks and merge. Linked to the app sign-in by phone hash at OTP verify. `GET/PUT /app/me`. |
+| Partners | public, admin, partner, app | Self-registration, verification actions (append-only history), document review, notes, portfolio. The partner's own profile. A customer-safe partner profile in the app. |
+| Identity (M0 leftovers) | public, admin | Invitations with an accept flow, user edit and status changes, admin and self-service password reset, MFA reset, role editing, the staff picker. `users.partner_id` FK. `AuthContext.partner`. Suspending a partner or user, or resetting their password or MFA, ends their console sessions (`users.session_generation`). |
+| Events | admin, app | Events and service requests, with a port of the console's status derivation, customer status mapping, next action and attention. App: drafts, submit, attachments, alternative dates, cancellation request. Console: list, filters, export, workspace, create on behalf, edit, submit, assign, verify, clarification, notes, escalate, cancel, close, add, edit and cancel services, saved filters. Activity log (append-only), automatic tasks and outbox events are recorded but not delivered until M4. A daily `events:refresh-statuses` runs at 00:05 IST. |
+
+### Decisions made while building M1
+
+The spec's 20 open questions were settled with these defaults. Change any of them before the client integration if the business wants otherwise.
+
+1. **Drafts.** Drafts a customer creates in the app are invisible to staff until submitted.
+2. **Status codes.**
+   - `/admin` keeps the console's camelCase codes for `EventStatus` and `ServiceRequestStatus`.
+   - `/app` uses snake_case customer status codes.
+   - Form field `type` values stay camelCase on both.
+3. **Tables for M4.** `tasks` and `outbox_events` exist now, with no endpoints and no consumer until M4.
+4. **Reference numbers.** They use the IST year: `EVT-2026-0001`, `CUS-…`, `PTN-…`, and `{event}-S{n}` for service requests.
+5. **Event question forms.** They are seeded (wedding, birthday, corporate) and edited like any form, by key.
+6. **Public images.** They go through `GET /public/files/{id}`, which redirects to a signed URL. There is no public bucket.
+7. **FAQs.** The table and admin CRUD exist, although the console has no FAQ screen yet.
+8. **Duplicate phone on customer create.** The response is 409. It names the existing customer only when the caller can see that customer.
+9. **Merge.** Merging two customers who both have app accounts is refused with 409.
+10. **Partner documents after registration.** Use `POST /partner/documents` and `POST /admin/partners/{id}/documents`.
+11. **Partners created by staff.** An optional `inviteUser` sends a partner-user invitation.
+12. **Budget.** The server returns `budgetLabel` in rupee formatting, with `budgetMin` and `budgetMax`.
+13. **App-only event fields.** Staff may edit them through `PATCH /admin/events/{id}`.
+14. **Assigning cancelled or closed events.** This is refused with 409.
+15. **Activity text for an app submission.** "Submitted by the customer in the mobile app".
+16. **New staff notification types.** `event_alternative_dates` and `event_cancellation_requested`, written to the outbox only.
+17. **Version on app draft saves.** It is required, so the mobile app must send `If-Unmodified-Since-Version` once integrated.
+18. **Phone numbers.** Any valid E.164 number is accepted. Ten digits without a prefix mean +91.
+19. **Home content.** `GET /public/content/home` is kept, although the app does not call it yet.
+20. **Cancellations.** Staff-cancelled and customer-cancelled events write outbox events (customer type `supportUpdate`). Delivery comes in M4.
+
+Further choices:
+- **Invitations and resets.** The invite response is `{user, devInviteToken?}`, and the dev reset and invite tokens are returned only in the `local` environment. "Forgot password" always answers 200.
+- **Super admins.** Only a super admin can manage a super admin, and the last active super admin keeps the role.
+- **Audit masking.** Phone numbers and emails are masked in customer audit entries.
+- **Upload purposes.** The console's purposes `event_category`, `service_category`, `home_content` and `inspiration` are stored as `content_image` (`catapp.uploads.purpose_aliases`). The mobile app's camelCase purpose names are aliased too.
+- **Upload links.** Customers can read `customer` and `shared` files linked to their own events, through the Files `LinkedFileAccess` port.
+
+### Not built yet (by design)
+
+- Quotations, proposals and eligibility endpoints come in M2. Bookings, payments, settlements and reviews come in M3. Until then, those arrays are empty and the money figures are 0.
+- Task endpoints, notification delivery (FCM/SMS/email) and conversations come in M4. Collaborators come later.
+- The partner availability endpoints (the table exists) come in M2.
+
+## Next — client integration
+
+Connect `catapp-admin` (console) and `CatApp` (mobile) to this API, replacing their mocks. The changes each client needs are listed in the M1 spec's "contract mismatches": 18 for the console and 25 for the mobile app. The main ones are:
+
+- **Paths.** The console moves to `/admin/...`; the mobile app moves to `/public/...` and `/app/...`.
+- **Response shape.** Pagination `meta` is camelCase.
+- **Required headers.**
+  - `If-Unmodified-Since-Version` on draft saves and event edits.
+  - `Idempotency-Key` on submit.
+- **Console sign-in.** Sanctum CSRF cookie and session cookie, with `CONSOLE_URL` and CORS origins set for the console's port.

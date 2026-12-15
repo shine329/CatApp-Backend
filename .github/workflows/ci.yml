@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: catapp_test
+          POSTGRES_USER: catapp
+          POSTGRES_PASSWORD: catapp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U catapp -d catapp_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: intl, pdo_pgsql, pdo_sqlite, zip, bcmath, fileinfo, gd, redis
+          coverage: none
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache/files
+          key: composer-${{ hashFiles('composer.lock') }}
+
+      - run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Pint
+        run: vendor/bin/pint --test
+
+      - name: PHPStan (level 8)
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+      # phpunit.xml points at catapp_test on 127.0.0.1:5432 (user catapp), matching the service above.
+      - name: Pest on PostgreSQL 16
+        run: vendor/bin/pest
+
+      - name: Validate OpenAPI
+        run: npx --yes @redocly/cli@latest lint openapi.yaml --skip-rule=operation-4xx-response --skip-rule=no-server-example.com
+
+      - name: Docker image builds
+        run: docker build -f docker/php/Dockerfile .
