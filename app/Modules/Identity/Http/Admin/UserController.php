@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Identity\Http\Admin;
 
+use App\Modules\Identity\Actions\CreateUserWithPassword;
+use App\Modules\Identity\Actions\DeleteUser;
 use App\Modules\Identity\Actions\InviteUser;
 use App\Modules\Identity\Actions\ResendInvitation;
 use App\Modules\Identity\Actions\ResetUserMfa;
@@ -79,6 +81,14 @@ final class UserController
         return ApiResponse::created($data);
     }
 
+    /** `POST /admin/users` — an active staff user with an admin-chosen starting password. */
+    public function store(Request $request, CreateUserWithPassword $create): JsonResponse
+    {
+        $user = $create(self::actor($request), $request->all());
+
+        return ApiResponse::created(['user' => (new UserResource($user->refresh()))->toArray($request)]);
+    }
+
     /** `PATCH /admin/users/{id}` — optional If-Unmodified-Since-Version. */
     public function update(Request $request, string $id, UpdateUser $update): JsonResponse
     {
@@ -96,6 +106,14 @@ final class UserController
         $user = $set(self::actor($request), self::find($id), $request->input('status'), $request->input('reason'));
 
         return ApiResponse::data(new UserResource($user));
+    }
+
+    /** `DELETE /admin/users/{id}` `{ reason }` → 204. */
+    public function destroy(Request $request, string $id, DeleteUser $delete): JsonResponse
+    {
+        $delete(self::actor($request), self::find($id), $request->input('reason'));
+
+        return ApiResponse::noContent();
     }
 
     /** `POST /admin/users/{id}/password-reset` → 204 (200 `{ devResetToken }` in `local`). */

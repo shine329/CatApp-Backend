@@ -28,8 +28,10 @@ Route::prefix('admin')->middleware('surface.admin')->group(function (): void {
 
     Route::middleware('permission:users.manage')->group(function (): void {
         Route::get('users', [UserController::class, 'index']);
+        Route::post('users', [UserController::class, 'store'])->middleware('idempotent');
         Route::post('users/invitations', [UserController::class, 'invite'])->middleware('idempotent');
         Route::patch('users/{id}', [UserController::class, 'update']);
+        Route::delete('users/{id}', [UserController::class, 'destroy']);
         Route::post('users/{id}/status', [UserController::class, 'status']);
         Route::post('users/{id}/password-reset', [UserController::class, 'passwordReset']);
         Route::post('users/{id}/mfa-reset', [UserController::class, 'mfaReset']);

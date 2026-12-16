@@ -41,6 +41,34 @@ final class InviteUser
      */
     public function __invoke(User $actor, array $input): array
     {
+        $v = self::validatedStaff($actor, $input);
+
+        [$user, $token] = $this->create(
+            actor: $actor,
+            name: $v['name'],
+            email: $v['email'],
+            workspace: Workspace::Internal,
+            roles: $v['roles'],
+            extraPermissions: $v['extraPermissions'],
+            title: $v['title'],
+            partnerId: null,
+            avatarColor: null,
+        );
+        self::sendEmail($user, $token);
+
+        return ['user' => $user, 'token' => $token];
+    }
+
+    /**
+     * Shared checks for a new internal staff user (invite or direct create):
+     * name, email (free), title, roles (internal, known, super admin only by a
+     * super admin) and extra permissions.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{name: string, email: string, title: ?string, roles: list<string>, extraPermissions: list<string>}
+     */
+    public static function validatedStaff(User $actor, array $input): array
+    {
         $name = self::name($input['name'] ?? null);
         $email = self::email($input['email'] ?? null);
 
@@ -74,20 +102,7 @@ final class InviteUser
 
         self::assertEmailFree($email);
 
-        [$user, $token] = $this->create(
-            actor: $actor,
-            name: $name,
-            email: $email,
-            workspace: Workspace::Internal,
-            roles: $roles,
-            extraPermissions: $extra,
-            title: $title,
-            partnerId: null,
-            avatarColor: null,
-        );
-        self::sendEmail($user, $token);
-
-        return ['user' => $user, 'token' => $token];
+        return ['name' => $name, 'email' => $email, 'title' => $title, 'roles' => $roles, 'extraPermissions' => $extra];
     }
 
     /**

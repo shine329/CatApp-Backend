@@ -572,6 +572,48 @@ paths:
                   meta: { $ref: '#/components/schemas/PageMeta' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: Add an active internal user with a starting password (users.manage)
+      description: |
+        Same rules as an invitation (internal roles only; only a super admin can add a super admin),
+        plus a password of 8–72 characters chosen by the admin. The user is active at once; no email
+        is sent. Staff MFA still applies at their sign-in. Audited as `user.created`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, roles, password]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                roles: { type: array, minItems: 1, items: { type: string } }
+                extraPermissions: { type: array, items: { type: string } }
+                title: { type: string }
+                password: { type: string, minLength: 8, maxLength: 72, format: password }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [user]
+                    properties:
+                      user: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: "A user with this email already exists.", content: { application/json: { schema: { $ref: "#/components/schemas/ValidationError" } } } }
+        "422": { $ref: "#/components/responses/ValidationError" }
   /admin/users/invitations:
     post:
       tags: [Users]
@@ -646,6 +688,33 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Users]
+      operationId: deleteUser
+      summary: Delete an internal staff user for good (users.manage)
+      description: |
+        Needs a reason. Refused for yourself (409), a Super Admin unless you are one (403), the last
+        active Super Admin (409), partner logins (422) and anyone who created or is assigned to an
+        event (409: reassign the events or suspend the user instead). Audited as `user.deleted`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "Not allowed for this user (see description).", content: { application/json: { schema: { $ref: "#/components/schemas/ValidationError" } } } }
+        "422": { $ref: "#/components/responses/ValidationError" }
   /admin/users/{id}/status:
     post:
       tags: [Users]
