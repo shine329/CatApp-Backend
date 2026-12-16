@@ -87,6 +87,8 @@ final class RequestCustomerOtp
             throw $e;
         }
 
+        $challenge->plainCode = $code;
+
         return $challenge;
     }
 

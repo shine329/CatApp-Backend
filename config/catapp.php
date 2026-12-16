@@ -39,6 +39,10 @@ return [
         'per_phone_10_min' => 3,
         'per_phone_day' => 10,
         'per_ip_hour' => (int) env('OTP_PER_IP_HOUR', 20),
+        // Test servers: return the code as `devCode` so the app can show it. Honoured
+        // only with SMS_DRIVER=log outside production; anyone could then sign in as
+        // any number, so turn it off before real customers use the server.
+        'show_code' => filter_var(env('OTP_SHOW_CODE', false), FILTER_VALIDATE_BOOL),
     ],
 
     'customer_tokens' => [

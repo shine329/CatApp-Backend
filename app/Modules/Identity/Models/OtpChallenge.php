@@ -32,6 +32,13 @@ class OtpChallenge extends Model
 
     protected $hidden = ['code_hash', 'phone_e164'];
 
+    /**
+     * The plain code, held in memory only for the request that issued it and never
+     * stored. The response shows it as `devCode` only when `catapp.otp.show_code`
+     * allows (test servers using the `log` SMS driver).
+     */
+    public ?string $plainCode = null;
+
     protected function casts(): array
     {
         return [

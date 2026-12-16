@@ -29,11 +29,20 @@ final class CustomerAuthController
 
         $challenge = $action(PhoneNumber::toE164($input['countryCode'], $input['phone']), $request->ip());
 
-        return ApiResponse::created([
+        $data = [
             'challengeId' => $challenge->id,
             'expiresAt' => $challenge->expires_at->toIso8601ZuluString(),
             'resendAvailableAt' => $challenge->resend_at->toIso8601ZuluString(),
-        ]);
+        ];
+
+        // Test servers only: never with a real SMS driver or in production.
+        if (config('catapp.otp.show_code') === true
+            && config('catapp.sms.driver') === 'log'
+            && ! app()->environment('production')) {
+            $data['devCode'] = $challenge->plainCode;
+        }
+
+        return ApiResponse::created($data);
     }
 
     public function verifyOtp(Request $request, VerifyCustomerOtp $action): JsonResponse
