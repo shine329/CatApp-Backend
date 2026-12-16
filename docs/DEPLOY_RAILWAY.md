@@ -189,6 +189,8 @@ php artisan catapp:create-user you@yourdomain.in "Your Name" --role=super_admin
 The second command prints a generated password once: store it in your
 password manager. First console sign-in asks you to set up an authenticator app.
 
+**Optional: no authenticator for the Super Admin.** Set `MFA_SKIP_SUPER_ADMIN=true` on the service and redeploy. A Super Admin who has not set up an authenticator then signs in with the password alone; each such sign-in is audited as `auth.mfa_skipped`. All other staff, and any Super Admin who has enrolled, still need a code. Remove the variable to require codes again.
+
 Roles, the catalogue, content and FAQs load automatically: every `api` start runs `php artisan catapp:seed-reference`. It adds missing roles, and loads the catalogue and content only while those tables are empty, so staff edits are never overwritten. To deliberately reset the seeded rows, run `php artisan db:seed --force` by hand.
 
 ## Step 9 — Check it
@@ -222,5 +224,6 @@ Migrations run automatically on the `api` deploy.
 - MSG91 SMS driver (then `SMS_DRIVER=msg91`, remove `SMS_LOG_PATH`).
 - A real mailer (Postmark, Resend or SES). Railway limits outgoing SMTP on some plans, so prefer an HTTP-API mailer.
 - `APP_ENV=production`.
+- Remove `MFA_SKIP_SUPER_ADMIN` so the Super Admin needs an authenticator code again.
 - Database backups: check Railway's Postgres backup settings for your plan.
 - Decide whether Singapore hosting is acceptable instead of the design's India region (§ 15).

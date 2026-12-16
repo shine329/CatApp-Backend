@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Modules\Identity\Actions;
 
+use App\Modules\Audit\Audit;
 use App\Modules\Identity\Domain\UserStatus;
+use App\Modules\Identity\Domain\Workspace;
 use App\Modules\Identity\Models\MfaChallenge;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\Totp;
+use App\Modules\Identity\Support\UserAdminRules;
 use App\Modules\Partners\Domain\AccountStatus;
 use App\Modules\Partners\Models\ServicePartner;
 use Illuminate\Support\Carbon;
@@ -52,6 +55,13 @@ final class AttemptConsoleLogin
             return ['mfaRequired' => false];
         }
 
+        if (self::skipsMfa($user)) {
+            Audit::record('auth.mfa_skipped', $user, after: ['reason' => 'MFA_SKIP_SUPER_ADMIN'], actor: $user, entityLabel: $user->email);
+            ($this->complete)($user, viaMfa: false);
+
+            return ['mfaRequired' => false];
+        }
+
         $enrollment = ! $user->mfaEnabled();
         $result = [];
         if ($enrollment) {
@@ -76,6 +86,19 @@ final class AttemptConsoleLogin
             'expiresAt' => $challenge->expires_at->toIso8601ZuluString(),
             ...$result,
         ];
+    }
+
+    /**
+     * `MFA_SKIP_SUPER_ADMIN=true` (config catapp.mfa.skip_super_admin): an internal
+     * Super Admin who has not enrolled TOTP signs in without a code. Once they
+     * enrol, the code is required again.
+     */
+    private static function skipsMfa(User $user): bool
+    {
+        return config('catapp.mfa.skip_super_admin') === true
+            && $user->workspace === Workspace::Internal
+            && ! $user->mfaEnabled()
+            && $user->roles()->where('key', UserAdminRules::SUPER_ADMIN)->exists();
     }
 
     private static ?string $dummyHash = null;

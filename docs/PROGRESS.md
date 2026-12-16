@@ -125,6 +125,10 @@ Further choices:
 - Task endpoints, notification delivery (FCM/SMS/email) and conversations come in M4. Collaborators come later.
 - The partner availability endpoints (the table exists) come in M2.
 
+## Opt-in: Super Admin without MFA (16 Dec 2026)
+
+At the owner's request, `MFA_SKIP_SUPER_ADMIN=true` (config `catapp.mfa.skip_super_admin`, off by default) lets a Super Admin who has not enrolled TOTP sign in with the password alone. This is an exception to § 15 #9. Each such sign-in writes `auth.mfa_skipped` to the audit log. Other staff, and enrolled Super Admins, still need a code. Covered by `tests/Feature/Identity/MfaSkipSuperAdminTest.php`. Remove the variable before real customers use the system.
+
 ## Client integration (16 Dec 2026)
 
 Both clients can now run against this API. Each keeps its mock as the default, and the screens for later milestones show "not available yet" against the API.
