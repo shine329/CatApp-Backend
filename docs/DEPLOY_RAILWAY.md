@@ -246,8 +246,27 @@ Migrations run automatically on the `api` deploy.
 ## Before real customers use it
 
 - Real SMS: switch to `SMS_DRIVER=msg91` (see "Real SMS with MSG91" above); the app then no longer receives the code.
-- A real mailer (Postmark, Resend or SES). Railway limits outgoing SMTP on some plans, so prefer an HTTP-API mailer.
+- Email through Resend from your own verified domain (see "Sending real emails" below).
 - `APP_ENV=production`.
 - Remove `MFA_SKIP_SUPER_ADMIN` so the Super Admin needs an authenticator code again.
 - Database backups: check Railway's Postgres backup settings for your plan.
 - Decide whether Singapore hosting is acceptable instead of the design's India region (§ 15).
+
+## Sending real emails (Resend)
+
+Invitation and password-reset emails go through Resend's HTTP API, which works on every Railway plan.
+
+1. Create an account at resend.com. Under **API Keys**, create a key with **Sending access** and copy it (it starts with `re_`).
+2. On the CatApp-Backend service → **Variables**, set the following, then click **Deploy**:
+   ```
+   MAIL_MAILER=resend
+   RESEND_KEY=<your key>
+   MAIL_FROM_ADDRESS=onboarding@resend.dev
+   MAIL_FROM_NAME=CatApp
+   CONSOLE_URL=https://catapp-console.catapp7.workers.dev
+   ```
+   `CONSOLE_URL` is where the invitation and password-reset links point.
+3. **Testing without a domain:** with `onboarding@resend.dev` as the sender, Resend only delivers to the email address you signed up with. Invite that address to try the flow.
+4. **Emailing anyone:** in Resend → **Domains**, add your domain (e.g. `catapp.in`), add the DNS records it shows, wait for **Verified**, then set `MAIL_FROM_ADDRESS` to e.g. `no-reply@catapp.in` and deploy.
+
+If sending fails, the user is still invited and the error is in the service logs (search for `Invitation email failed`). Fix the settings, then resend the invitation.
