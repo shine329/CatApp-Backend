@@ -183,14 +183,13 @@ railway ssh --service api
 ```
 Inside it:
 ```sh
-php artisan db:seed --force
 php artisan catapp:create-user you@yourdomain.in "Your Name" --role=super_admin
 ```
 
 The second command prints a generated password once: store it in your
 password manager. First console sign-in asks you to set up an authenticator app.
 
-`db:seed` adds roles, the catalogue, content and FAQs. It is safe to run again.
+Roles, the catalogue, content and FAQs load automatically: every `api` start runs `php artisan catapp:seed-reference`. It adds missing roles, and loads the catalogue and content only while those tables are empty, so staff edits are never overwritten. To deliberately reset the seeded rows, run `php artisan db:seed --force` by hand.
 
 ## Step 9 — Check it
 

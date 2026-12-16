@@ -11,6 +11,8 @@ case "${CONTAINER_ROLE:-web}" in
     # Runs on every deploy, before traffic switches; --isolated takes a lock so
     # two starting containers never migrate at once.
     php artisan migrate --force --isolated
+    # Roles always; catalogue and content only into empty tables (never overwrites staff edits).
+    php artisan catapp:seed-reference --no-interaction
     exec frankenphp php-server --root public/ --listen ":${PORT:-8080}"
     ;;
   worker)
