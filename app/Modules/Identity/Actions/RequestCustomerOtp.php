@@ -6,6 +6,7 @@ namespace App\Modules\Identity\Actions;
 
 use App\Modules\Identity\Models\OtpChallenge;
 use App\Modules\Identity\Sms\SmsGateway;
+use App\Modules\Identity\Sms\SmsNotSent;
 use App\Shared\Http\Exceptions\TooManyRequests;
 use App\Shared\Security\BlindIndex;
 use Illuminate\Support\Carbon;
@@ -76,7 +77,15 @@ final class RequestCustomerOtp
             return $challenge;
         });
 
-        $this->sms->send($phoneE164, 'otp', ['code' => $code]);
+        try {
+            $this->sms->send($phoneE164, 'otp', ['code' => $code]);
+        } catch (SmsNotSent $e) {
+            // The code never reached the phone: drop it so it neither blocks an
+            // immediate retry nor counts towards the per-phone limits.
+            $challenge->delete();
+
+            throw $e;
+        }
 
         return $challenge;
     }

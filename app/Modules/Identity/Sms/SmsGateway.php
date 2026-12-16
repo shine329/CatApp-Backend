@@ -6,8 +6,8 @@ namespace App\Modules\Identity\Sms;
 
 /**
  * Outbound SMS (design § 2: MSG91 with DLT templates, behind this interface).
- * M0 ships the `log` driver for local use; the MSG91 driver lands with the
- * notifications work (M4) once the DLT templates are registered.
+ * Drivers: `log` (local, nothing sent) and `msg91` (Msg91SmsGateway).
+ * Implementations throw SmsNotSent when the provider is down or refuses.
  */
 interface SmsGateway
 {

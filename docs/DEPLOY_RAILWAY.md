@@ -214,6 +214,25 @@ flutter run --dart-define=CATAPP_USE_MOCK=false --dart-define=CATAPP_API_BASE_UR
 Sign in with your phone number; the OTP code appears in the `api` service's
 logs (search for `SMS (log driver, not sent)`).
 
+### Real SMS with MSG91
+
+1. In MSG91, register the sender ID and an OTP template on DLT, then add it as an
+   SMS **Flow** template, for example: `##otp## is your CatApp code. It expires in 5 minutes.`
+2. Copy the template id (MSG91 → SMS → Templates) and an auth key (MSG91 → API).
+3. On the `api` service set:
+
+   ```
+   SMS_DRIVER=msg91
+   MSG91_AUTH_KEY=<auth key>
+   MSG91_OTP_TEMPLATE_ID=<template id>
+   MSG91_OTP_CODE_VAR=otp
+   ```
+
+   `MSG91_OTP_CODE_VAR` is the variable name in the template (`##otp##` → `otp`).
+   Remove `SMS_LOG_PATH`. If MSG91 refuses a message, the app gets a 503
+   "try again" and the reason (never the code) is in the `api` logs as
+   `MSG91 refused the SMS`.
+
 ## Updating later
 
 Run the three `railway up` commands again (or push to GitHub if connected).
@@ -221,7 +240,7 @@ Migrations run automatically on the `api` deploy.
 
 ## Before real customers use it
 
-- MSG91 SMS driver (then `SMS_DRIVER=msg91`, remove `SMS_LOG_PATH`).
+- Real SMS: switch to `SMS_DRIVER=msg91` (see "Real SMS with MSG91" above).
 - A real mailer (Postmark, Resend or SES). Railway limits outgoing SMTP on some plans, so prefer an HTTP-API mailer.
 - `APP_ENV=production`.
 - Remove `MFA_SKIP_SUPER_ADMIN` so the Super Admin needs an authenticator code again.

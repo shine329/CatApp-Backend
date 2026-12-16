@@ -12,8 +12,22 @@ return [
     'trusted_proxies' => env('TRUSTED_PROXIES'),
 
     'sms' => [
-        // `log` only in M0. MSG91 arrives with the notifications milestone.
+        // `log` writes messages to the `sms` log channel (no SMS is sent); `msg91` sends them.
         'driver' => env('SMS_DRIVER', 'log'),
+
+        // MSG91 Flow API with DLT-registered templates. `vars` maps CatApp's variable
+        // names to the ones used in the MSG91 template (e.g. ##otp## → `otp`).
+        'msg91' => [
+            'auth_key' => env('MSG91_AUTH_KEY', ''),
+            'endpoint' => env('MSG91_FLOW_URL', 'https://control.msg91.com/api/v5/flow'),
+            'timeout_seconds' => 10,
+            'templates' => [
+                'otp' => [
+                    'id' => env('MSG91_OTP_TEMPLATE_ID'),
+                    'vars' => ['code' => env('MSG91_OTP_CODE_VAR', 'otp')],
+                ],
+            ],
+        ],
     ],
 
     // Design § 6.1 and § 8.

@@ -9,6 +9,7 @@ use App\Modules\Identity\Models\CustomerAccount;
 use App\Modules\Identity\Models\PersonalAccessToken;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Sms\LogSmsGateway;
+use App\Modules\Identity\Sms\Msg91SmsGateway;
 use App\Modules\Identity\Sms\SmsGateway;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
@@ -27,6 +28,12 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->singleton(SmsGateway::class, function (): SmsGateway {
             return match (config('catapp.sms.driver')) {
                 'log' => new LogSmsGateway,
+                'msg91' => new Msg91SmsGateway(
+                    (string) config('catapp.sms.msg91.auth_key'),
+                    (array) config('catapp.sms.msg91.templates'),
+                    (string) config('catapp.sms.msg91.endpoint'),
+                    (int) config('catapp.sms.msg91.timeout_seconds'),
+                ),
                 default => throw new RuntimeException('Unknown SMS driver: '.var_export(config('catapp.sms.driver'), true)),
             };
         });
