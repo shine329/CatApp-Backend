@@ -214,10 +214,10 @@ flutter run --dart-define=CATAPP_USE_MOCK=false --dart-define=CATAPP_API_BASE_UR
 Sign in with your phone number; the OTP code appears in the `api` service's
 logs (search for `SMS (log driver, not sent)`).
 
-To see the code in the app instead, set `OTP_SHOW_CODE=true` on the service. With
-`SMS_DRIVER=log` and `APP_ENV` other than `production`, the OTP response then
-carries `devCode` and the app's code screen shows it (debug and staging builds).
-Anyone could then sign in as any number, so remove it before real customers.
+While `SMS_DRIVER=log` and `APP_ENV` is not `production`, the OTP response also
+carries the code as `devCode` and the app's code screen shows it (debug and
+staging builds). Anyone can then sign in as any number; set `OTP_SHOW_CODE=false`
+to stop it. Switching to real SMS (`msg91`) or production stops it too.
 
 ### Real SMS with MSG91
 
@@ -245,7 +245,7 @@ Migrations run automatically on the `api` deploy.
 
 ## Before real customers use it
 
-- Real SMS: switch to `SMS_DRIVER=msg91` (see "Real SMS with MSG91" above), and remove `OTP_SHOW_CODE`.
+- Real SMS: switch to `SMS_DRIVER=msg91` (see "Real SMS with MSG91" above); the app then no longer receives the code.
 - A real mailer (Postmark, Resend or SES). Railway limits outgoing SMTP on some plans, so prefer an HTTP-API mailer.
 - `APP_ENV=production`.
 - Remove `MFA_SKIP_SUPER_ADMIN` so the Super Admin needs an authenticator code again.

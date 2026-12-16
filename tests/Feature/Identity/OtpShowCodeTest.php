@@ -29,7 +29,16 @@ it('signs in with the returned devCode', function () {
     ])->assertOk();
 });
 
-it('never returns the code by default', function () {
+it('returns the code by default while no real SMS is sent', function () {
+    $default = require base_path('config/catapp.php');
+    config()->set('catapp.otp.show_code', $default['otp']['show_code']);
+    config()->set('catapp.sms.driver', 'log');
+
+    askForOtp()->assertCreated()->assertJsonPath('data.devCode', sms()->lastCode());
+});
+
+it('hides the code when OTP_SHOW_CODE=false', function () {
+    config()->set('catapp.otp.show_code', false);
     config()->set('catapp.sms.driver', 'log');
 
     askForOtp()->assertCreated()->assertJsonMissingPath('data.devCode');

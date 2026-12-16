@@ -9,6 +9,8 @@ use App\Modules\Identity\Models\PersonalAccessToken;
 use App\Shared\Security\BlindIndex;
 
 it('signs a new customer in with a phone OTP and issues a device-bound token', function () {
+    config()->set('catapp.otp.show_code', false);
+
     $challenge = $this->postJson('/api/v1/public/auth/otp', ['countryCode' => '+91', 'phone' => '98765 43210'])
         ->assertCreated()
         ->assertJsonStructure(['data' => ['challengeId', 'expiresAt', 'resendAvailableAt']])

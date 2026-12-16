@@ -3125,7 +3125,7 @@ components:
         resendAvailableAt: { type: string, format: date-time }
         devCode:
           type: string
-          description: Test servers only (OTP_SHOW_CODE=true with SMS_DRIVER=log, never in production). The code that was "sent".
+          description: Test servers only (SMS_DRIVER=log outside production, unless OTP_SHOW_CODE=false). The code that was "sent".
     CustomerAccount:
       type: object
       description: The customer's sign-in identity (CustomerAccountResource). The CRM record is `Customer`; the app profile is `CustomerProfile` (`GET /app/me`).
