@@ -13,6 +13,7 @@ use App\Modules\Identity\Sms\SmsGateway;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -35,6 +36,13 @@ final class AppServiceProvider extends ServiceProvider
     {
         // Every module keeps its own migrations in Modules/<Name>/Database/Migrations.
         $this->loadMigrationsFrom(glob(app_path('Modules/*/Database/Migrations'), GLOB_ONLYDIR) ?: []);
+
+        // Hosted behind a TLS-terminating proxy (Railway): trust its X-Forwarded-*
+        // headers so URLs, signed links and client IPs are right. Unset locally.
+        $trustedProxies = config('catapp.trusted_proxies');
+        if (is_string($trustedProxies) && $trustedProxies !== '') {
+            TrustProxies::at($trustedProxies === '*' ? '*' : explode(',', $trustedProxies));
+        }
 
         Model::preventLazyLoading(! $this->app->isProduction());
         Model::preventSilentlyDiscardingAttributes(! $this->app->isProduction());

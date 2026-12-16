@@ -7,7 +7,7 @@
 return [
 
     // Base URL of the console, without a trailing slash. Email links point here.
-    'url' => rtrim((string) env('CONSOLE_URL', 'http://localhost:4200'), '/'),
+    'url' => rtrim((string) env('CONSOLE_URL', 'http://localhost:4360'), '/'),
 
     'invitation_ttl_hours' => 72,
 

@@ -24,8 +24,6 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware) {
         $middleware->prepend(AssignRequestId::class);
 
-        $middleware->encryptCookies(except: ['XSRF-TOKEN']);
-
         $middleware->alias([
             'idempotent' => EnsureIdempotency::class,
             'permission' => RequirePermission::class,

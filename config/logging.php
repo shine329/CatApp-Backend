@@ -55,7 +55,8 @@ return [
         // LogSmsGateway output (local development only).
         'sms' => [
             'driver' => 'single',
-            'path' => storage_path('logs/sms.log'),
+            // A hosted test server sets php://stderr so codes show in its logs.
+            'path' => env('SMS_LOG_PATH', storage_path('logs/sms.log')),
             'level' => 'debug',
         ],
 

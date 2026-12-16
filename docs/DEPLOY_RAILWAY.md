@@ -1,0 +1,227 @@
+# Deploying the CatApp backend to Railway
+
+Status: **written 16 Dec 2026, not yet tried.** The Docker image has never been
+built (no Docker on the development PC); the first build happens on Railway.
+
+> **This gives you a test server, not production.** Real SMS (MSG91) and real
+> email are not built yet. On this server the OTP codes and email links are
+> written to Railway's logs, so only you and your team can sign in. Don't give
+> it to real customers until the MSG91 driver exists.
+
+## What gets created
+
+One Railway project with five services:
+
+| Service | What it is | Start |
+|---|---|---|
+| `api` | Laravel web app (FrankenPHP), public URL | `CONTAINER_ROLE=web`: migrates, then serves |
+| `worker` | Background jobs | `CONTAINER_ROLE=worker`: `queue:work` |
+| `scheduler` | Timed jobs | `CONTAINER_ROLE=scheduler`: `schedule:work` |
+| `Postgres` | Railway PostgreSQL | — |
+| `Redis` | Railway Redis (queue, cache, sessions) | — |
+
+Plus one S3-compatible bucket for uploads (a Railway bucket, or Cloudflare R2).
+
+All three app services use the same image: `docker/railway/Dockerfile`,
+selected by `railway.json`. `docker/railway/start.sh` picks the role.
+
+Region: pick **Southeast Asia (Singapore)**, the closest to India. Railway has
+no India region; this differs from the design's AWS Mumbai choice (§ 15).
+
+## Step 1 — Accounts and tools (you)
+
+1. Create a Railway account at railway.com and add a payment method (Hobby plan is enough to start).
+2. Install the CLI and sign in:
+   ```powershell
+   npm i -g @railway/cli
+   ```
+   ```powershell
+   railway login
+   ```
+
+## Step 2 — Create the project and databases
+
+1. In the Railway dashboard: **New Project → Empty Project**. Name it `catapp`.
+2. **+ Create → Database → PostgreSQL.** Rename it `Postgres` if it isn't already.
+3. **+ Create → Database → Redis.** Rename it `Redis` if it isn't already.
+4. **+ Create → Empty Service** three times, named `api`, `worker` and `scheduler`.
+5. Project **Settings → set the region** to Southeast Asia for every service
+   (or in each service: Settings → Deploy → Region).
+
+## Step 3 — Make the secrets (on this PC)
+
+Run these in `catapp-backend` and keep the output somewhere safe (a password
+manager). **Never change them once real data exists**: phone numbers and
+emails are encrypted with them.
+
+```powershell
+php artisan key:generate --show
+```
+```powershell
+php -r "echo base64_encode(random_bytes(48)), PHP_EOL;"
+```
+
+The first is `APP_KEY`, the second is `BLIND_INDEX_KEY`. Use new values: never
+the ones from your local `.env`.
+
+## Step 4 — Shared variables
+
+Project **Settings → Shared Variables**, add these, then share them with
+`api`, `worker` and `scheduler`:
+
+```
+APP_NAME=CatApp
+APP_ENV=staging
+APP_DEBUG=false
+APP_KEY=<from step 3>
+BLIND_INDEX_KEY=<from step 3>
+APP_TIMEZONE=UTC
+LOG_CHANNEL=stderr
+LOG_LEVEL=info
+TRUSTED_PROXIES=*
+
+DB_CONNECTION=pgsql
+DB_URL=${{Postgres.DATABASE_URL}}
+
+REDIS_CLIENT=phpredis
+REDIS_URL=${{Redis.REDIS_URL}}
+QUEUE_CONNECTION=redis
+CACHE_STORE=redis
+SESSION_DRIVER=redis
+SESSION_LIFETIME=720
+SESSION_SECURE_COOKIE=true
+SESSION_SAME_SITE=lax
+
+# Test server only: codes and email links go to the logs (see top of this file).
+SMS_DRIVER=log
+SMS_LOG_PATH=php://stderr
+MAIL_MAILER=log
+MAIL_FROM_ADDRESS=no-reply@catapp.local
+
+UPLOADS_DISK=s3_private
+AWS_ACCESS_KEY_ID=<bucket key>
+AWS_SECRET_ACCESS_KEY=<bucket secret>
+AWS_DEFAULT_REGION=auto
+AWS_PRIVATE_BUCKET=<bucket name>
+AWS_ENDPOINT=<bucket endpoint URL>
+AWS_USE_PATH_STYLE_ENDPOINT=true
+```
+
+`APP_URL`, `CONSOLE_URL`, `SANCTUM_STATEFUL_DOMAINS`, `SESSION_DOMAIN` and
+`CORS_ALLOWED_ORIGINS` are set in step 6, once the address is known.
+
+**Bucket:** create a Railway bucket (**+ Create → Bucket**, if your plan
+offers it) or a Cloudflare R2 bucket, keep it private, and copy its access
+key, secret, name and endpoint into the `AWS_*` values above.
+
+## Step 5 — Per-service settings
+
+| Service | Variable | Settings |
+|---|---|---|
+| `api` | `CONTAINER_ROLE=web` | Networking → **Generate Domain** (port 8080). Deploy → Healthcheck path `/up` |
+| `worker` | `CONTAINER_ROLE=worker` | No domain, no healthcheck |
+| `scheduler` | `CONTAINER_ROLE=scheduler` | No domain, no healthcheck. **Exactly one replica** |
+
+## Step 6 — Addresses
+
+With the generated domain, e.g. `catapp-api-production.up.railway.app`, add to
+the shared variables:
+
+```
+APP_URL=https://catapp-api-production.up.railway.app
+CONSOLE_URL=https://<where the console will live>
+```
+
+That is enough for the **mobile app**.
+
+For the **console** (cookie sign-in), the console and API must be under one
+domain you own. `up.railway.app` addresses can't share cookies with each
+other. For example, with `api.catapp.in` and `console.catapp.in`:
+
+1. `api` → Settings → Networking → **Custom Domain** → `api.catapp.in`, and add the DNS record Railway shows.
+2. Set:
+   ```
+   APP_URL=https://api.catapp.in
+   CONSOLE_URL=https://console.catapp.in
+   SESSION_DOMAIN=.catapp.in
+   SANCTUM_STATEFUL_DOMAINS=console.catapp.in
+   CORS_ALLOWED_ORIGINS=https://console.catapp.in
+   ```
+
+## Step 7 — Deploy
+
+From `catapp-backend`:
+
+```powershell
+railway link
+```
+Pick the `catapp` project. Then upload and build each service:
+
+```powershell
+railway up --service api
+```
+```powershell
+railway up --service worker
+```
+```powershell
+railway up --service scheduler
+```
+
+`railway up` uploads this folder (`.env`, `vendor` and logs are excluded by
+`.gitignore` / `.railwayignore` / `.dockerignore`). The `api` container runs
+the database migrations before it starts serving.
+
+Alternative: push `catapp-backend` to a private GitHub repository and connect
+each service to it (Settings → Source); then every push deploys.
+
+## Step 8 — Starting data and your admin user
+
+Open a shell in the running `api` container:
+
+```powershell
+railway ssh --service api
+```
+Inside it:
+```sh
+php artisan db:seed --force
+php artisan catapp:create-user you@yourdomain.in "Your Name" --role=super_admin
+```
+
+The second command prints a generated password once: store it in your
+password manager. First console sign-in asks you to set up an authenticator app.
+
+`db:seed` adds roles, the catalogue, content and FAQs. It is safe to run again.
+
+## Step 9 — Check it
+
+```powershell
+curl https://<your-api-domain>/up
+```
+```powershell
+curl https://<your-api-domain>/api/v1/public/support/faqs
+```
+
+The first returns 200, the second the 8 FAQs. In the Railway dashboard,
+`worker` and `scheduler` should show "Active" with no restarts.
+
+## Step 10 — Point the mobile app at it
+
+```powershell
+flutter run --dart-define=CATAPP_USE_MOCK=false --dart-define=CATAPP_API_BASE_URL=https://<your-api-domain>/api/v1
+```
+
+Sign in with your phone number; the OTP code appears in the `api` service's
+logs (search for `SMS (log driver, not sent)`).
+
+## Updating later
+
+Run the three `railway up` commands again (or push to GitHub if connected).
+Migrations run automatically on the `api` deploy.
+
+## Before real customers use it
+
+- MSG91 SMS driver (then `SMS_DRIVER=msg91`, remove `SMS_LOG_PATH`).
+- A real mailer (Postmark, Resend or SES). Railway limits outgoing SMTP on some plans, so prefer an HTTP-API mailer.
+- `APP_ENV=production`.
+- Database backups: check Railway's Postgres backup settings for your plan.
+- Decide whether Singapore hosting is acceptable instead of the design's India region (§ 15).

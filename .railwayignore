@@ -1,0 +1,20 @@
+# Keep secrets, local state and dev-only files out of the image.
+.env
+.env.*
+!.env.example
+vendor
+node_modules
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/app/private/*
+storage/phpstan
+bootstrap/cache/*.php
+tests
+.phpunit.cache
+.git
+.github
+.idea
+.vscode
+docker-compose.yml

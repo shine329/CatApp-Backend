@@ -8,6 +8,9 @@ return [
 
     'blind_index_key' => env('BLIND_INDEX_KEY'),
 
+    // `*` or comma-separated IPs/CIDRs of the proxy in front (Railway: `*`). Empty locally.
+    'trusted_proxies' => env('TRUSTED_PROXIES'),
+
     'sms' => [
         // `log` only in M0. MSG91 arrives with the notifications milestone.
         'driver' => env('SMS_DRIVER', 'log'),

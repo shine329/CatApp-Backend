@@ -6,7 +6,7 @@ Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
 | --- | --- |
 | **M0 — Foundations** | **Done (14 Dec 2026)**; Docker Compose not yet run (see below) |
 | **M1 — Catalogue & events** | **Done (15 Dec 2026)** |
-| Client integration (console + mobile app) | **Next** |
+| Client integration (console + mobile app) | **Done (16 Dec 2026)** for M1 screens |
 | M2 — Sourcing & offers | Not started |
 | M3 — Bookings & money | Not started |
 | M4 — Comms & notifications | Not started |
@@ -125,13 +125,55 @@ Further choices:
 - Task endpoints, notification delivery (FCM/SMS/email) and conversations come in M4. Collaborators come later.
 - The partner availability endpoints (the table exists) come in M2.
 
-## Next — client integration
+## Client integration (16 Dec 2026)
 
-Connect `catapp-admin` (console) and `CatApp` (mobile) to this API, replacing their mocks. The changes each client needs are listed in the M1 spec's "contract mismatches": 18 for the console and 25 for the mobile app. The main ones are:
+Both clients can now run against this API. Each keeps its mock as the default, and the screens for later milestones show "not available yet" against the API.
 
-- **Paths.** The console moves to `/admin/...`; the mobile app moves to `/public/...` and `/app/...`.
-- **Response shape.** Pagination `meta` is camelCase.
-- **Required headers.**
-  - `If-Unmodified-Since-Version` on draft saves and event edits.
-  - `Idempotency-Key` on submit.
-- **Console sign-in.** Sanctum CSRF cookie and session cookie, with `CONSOLE_URL` and CORS origins set for the console's port.
+### Console (`catapp-admin`)
+
+- **Run it:** `npm run start:api` serves http://localhost:4360. Its dev proxy sends `/api` and `/sanctum` to http://127.0.0.1:8000. Plain `npm start` stays on the mock.
+- **What changed:**
+  - `http-repositories.ts` now uses the `/admin`, `/partner`, `/public` and `/auth` paths, reads camelCase `meta`, and sends `If-Unmodified-Since-Version` from the integer `version` and an `Idempotency-Key` on creates.
+  - Sign-in uses the Sanctum cookie with the `X-XSRF-TOKEN` header, and includes the TOTP enrolment panel.
+  - Phone numbers are shown in E.164.
+  - The workspace shows the app-only event fields.
+  - Category and inspiration screens have the new fields.
+- **Verified:**
+  - A live script run against the API passed all 42 checks. It covered sign-in with MFA, every main screen's reads, and writes with the version and idempotency headers (428 without the version, 409 when it is stale).
+  - Both the mock and API configurations build. `tsc` is clean.
+  - Unit tests: 34 of 35 pass. The one failure is an older mock-only test.
+  - The partner workspace was not live-tested, because the dev database has no partner user.
+- **Not done (spec C9):** screens for admin MFA reset, FAQ management, partner document upload after registration, and resending an invitation. The endpoints exist.
+- **Fixed in the backend on 16 Dec:**
+  - M0 had excluded `XSRF-TOKEN` from cookie encryption, so the standard `X-XSRF-TOKEN` header failed with 419. The exclusion is removed, so the cookie is now encrypted as Laravel expects.
+  - Checked live: a write without the token gets 419, and one with the header passes.
+
+### Mobile app (`CatApp`)
+
+- **Run it:** `flutter run --dart-define=CATAPP_USE_MOCK=false --dart-define=CATAPP_API_BASE_URL=http://<host>:8000/api/v1`. The CatApp README covers using a physical phone, through `adb reverse tcp:8000 tcp:8000` or the PC's LAN address.
+- **What changed:**
+  - `api_repositories.dart` now uses the `/public` and `/app` paths and camelCase bodies.
+  - OTP sign-in gives a 60-day device token; there is no refresh token.
+  - `api_wire.dart` maps the snake_case status codes.
+  - Draft saves send the event `version`. A 409 reloads the draft.
+  - Submit sends an `Idempotency-Key`.
+  - Errors: a 401 ends the session; 422 errors appear on the fields; 410 and 429 (with Retry-After) are handled.
+  - Files open through signed URLs.
+- **Verified:**
+  - `flutter analyze` is clean, and `flutter test` passes 84 tests.
+  - The opt-in `test/live_api_test.dart` passed all 6 groups against this API on port 8000. It covers OTP sign-in, the profile, the catalogue, a draft with an upload, saving with the version header (409 when stale), submit with a replay, list, detail and activity, alternative dates, delete and cancel, and logout.
+- **Not done:**
+  - Push registration, because the app has no FCM code yet.
+  - ETag caching of the public catalogue.
+  - The iOS ATS exception for plain-http dev servers.
+  - The app has not been run on a device against the API yet.
+
+### Before production
+
+- **Console hosting.** Cookie sign-in needs the console and the API on one site: serve them under one domain through a reverse proxy, or set `SESSION_DOMAIN`, `SANCTUM_STATEFUL_DOMAINS` and CORS for the real domains.
+- **Dev data.** The dev database holds integration-check data:
+  - two suspended `console-check-…@example.test` admins;
+  - test events (EVT-2026-…);
+  - test customers with `98765…` phone numbers.
+
+  A `php artisan migrate:fresh --seed` clears all of it, and also your `admin@catapp.local` user.
