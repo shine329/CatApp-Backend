@@ -270,3 +270,28 @@ Invitation and password-reset emails go through Resend's HTTP API, which works o
 4. **Emailing anyone:** in Resend → **Domains**, add your domain (e.g. `catapp.in`), add the DNS records it shows, wait for **Verified**, then set `MAIL_FROM_ADDRESS` to e.g. `no-reply@catapp.in` and deploy.
 
 If sending fails, the user is still invited and the error is in the service logs (search for `Invitation email failed`). Fix the settings, then resend the invitation.
+
+## Google Maps (location-based partner matching)
+
+The console's place picker loads Google Maps with a **browser key** that the API hands out at
+`GET /api/v1/public/config`. That key is public by design, so lock it down in Google Cloud.
+A separate **server key** fills in coordinates for older partner data and is never sent to clients.
+
+1. In Google Cloud → **APIs & Services → Library**, enable **Maps JavaScript API**, **Places API (New)** and **Geocoding API**.
+2. Under **Credentials**, create two API keys:
+   - **Browser key:** application restriction **Websites (HTTP referrers)**, e.g. `https://catapp-console.catapp7.workers.dev/*` (add `http://localhost:4360/*` for local work). API restrictions: Maps JavaScript API and Places API (New).
+   - **Server key:** API restriction: Geocoding API only. (An IP restriction doesn't help here because Railway's outgoing IPs change.)
+3. On the CatApp-Backend service → **Variables**, set the following, then click **Deploy**:
+   ```
+   GOOGLE_MAPS_BROWSER_KEY=<browser key>
+   GOOGLE_MAPS_SERVER_KEY=<server key>
+   ```
+   Without `GOOGLE_MAPS_BROWSER_KEY`, `/public/config` returns `googleMapsBrowserKey: null` and the clients fall back to typing the city.
+4. Partners and service areas saved before this change only have city names. Add coordinates to them once, from the service's shell (Railway → service → **⋯ → Shell**, or `railway run`):
+   ```
+   php artisan catapp:geocode-areas          # dry run: lists what it would set and what it couldn't resolve
+   php artisan catapp:geocode-areas --apply  # saves it
+   ```
+   Until an area has coordinates, it matches events by city name only.
+
+The mobile app uses its own key, passed at build time (`--dart-define=GOOGLE_MAPS_APP_KEY=…`). Restrict that key to the Android app (package name + SHA-1) and to Places API (New) and Geocoding API.

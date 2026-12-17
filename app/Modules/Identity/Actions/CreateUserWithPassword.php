@@ -37,6 +37,7 @@ final class CreateUserWithPassword
                     'email' => $v['email'],
                     'password' => $password,
                     'title' => $v['title'],
+                    'phone' => $v['phone'],
                     'status' => UserStatus::Active,
                     'workspace' => Workspace::Internal,
                     'avatar_color' => AvatarPalette::pick(User::query()->count()),

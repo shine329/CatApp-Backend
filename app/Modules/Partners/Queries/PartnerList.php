@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace App\Modules\Partners\Queries;
 
 use App\Modules\Partners\Domain\AccountStatus;
+use App\Modules\Partners\Domain\Coverage;
 use App\Modules\Partners\Domain\VerificationStatus;
 use App\Modules\Partners\Models\ServicePartner;
+use App\Shared\Geo\GeoPoint;
 use App\Shared\Http\Query\ListQuery;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Pagination\LengthAwarePaginator as Paginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -19,6 +22,11 @@ use Illuminate\Validation\ValidationException;
  * case-insensitive), `verification` (one or a comma list), `accountStatus`,
  * `minRating` (1–5; unrated partners excluded), `search` (business name,
  * reference, contact name, city). Default sort `businessName asc`.
+ *
+ * With a `near` point (`nearLat` + `nearLng`) only partners whose service
+ * areas cover it are listed (Coverage; `city`, if given, is the text
+ * fallback for areas without coordinates), each with `distanceKm`, sorted by
+ * distance, nulls last; the requested sort breaks ties.
  */
 final class PartnerList
 {
@@ -41,8 +49,8 @@ final class PartnerList
         'createdAt' => 'created_at',
     ];
 
-    /** @return LengthAwarePaginator<int, mixed> */
-    public static function page(ListQuery $q): LengthAwarePaginator
+    /** @return LengthAwarePaginator<int, mixed> items are `array{partner: ServicePartner, distanceKm: float|null}` */
+    public static function page(ListQuery $q, ?GeoPoint $near = null): LengthAwarePaginator
     {
         $query = ServicePartner::query()->with('services');
 
@@ -52,7 +60,8 @@ final class PartnerList
                 ->where('partner_services.service_category_id', $service));
         }
 
-        if (($city = $q->string('city')) !== null) {
+        $city = $q->string('city');
+        if ($city !== null && $near === null) {
             self::whereCovers($query, mb_strtolower(trim($city)));
         }
 
@@ -88,7 +97,32 @@ final class PartnerList
         $q->applySort($query, self::SORTS, 'business_name', 'asc');
         $query->orderBy('business_name')->orderBy('id');
 
-        return $q->paginate($query);
+        if ($near === null) {
+            $page = $q->paginate($query);
+
+            return new Paginator(
+                array_map(fn (mixed $p): array => ['partner' => $p, 'distanceKm' => null], $page->items()),
+                $page->total(),
+                $page->perPage(),
+                $page->currentPage(),
+            );
+        }
+
+        $rows = [];
+        foreach ($query->get() as $p) {
+            $coverage = Coverage::of($p, $city ?? '', $near);
+            if ($coverage['covers']) {
+                $rows[] = ['partner' => $p, 'distanceKm' => $coverage['distanceKm']];
+            }
+        }
+        $rows = Coverage::sortByDistance($rows);
+
+        return new Paginator(
+            array_slice($rows, ($q->page - 1) * $q->perPage, $q->perPage),
+            count($rows),
+            $q->perPage,
+            $q->page,
+        );
     }
 
     /**

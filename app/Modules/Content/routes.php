@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Modules\Content\Http\Admin\ContentController;
+use App\Modules\Content\Http\Public\PublicConfigController;
 use App\Modules\Content\Http\Public\PublicContentController;
 use App\Modules\Content\Http\Public\PublicFileController;
 use Illuminate\Support\Facades\Route;
@@ -15,6 +16,7 @@ Route::prefix('public')->middleware('surface.public')->group(function (): void {
     Route::get('content/home', [PublicContentController::class, 'home']);
     Route::get('content/inspiration', [PublicContentController::class, 'inspiration']);
     Route::get('support/faqs', [PublicContentController::class, 'faqs']);
+    Route::get('config', [PublicConfigController::class, 'show']);
 });
 
 // Images load many at a time (a home screen, a gallery), so they get their

@@ -6,6 +6,7 @@ namespace App\Modules\Events\Http\Admin;
 
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\EventAttachments;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\JsonObject;
 
 /**
@@ -51,6 +52,7 @@ final class CatEventPresenter
             'categoryId' => $e->category_id ?? '',
             'dateFlexible' => $e->date_flexible,
             'location' => $e->location,
+            ...EventCoordinates::present($e),
             'setting' => $e->setting->value,
             'description' => $e->description,
             'budget' => self::budget($e),

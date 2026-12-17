@@ -39,6 +39,11 @@ final class UpdateUser
             $title = is_string($t) && trim($t) !== '' ? trim($t) : null;
         }
 
+        $phone = $user->phone;
+        if (array_key_exists('phone', $input)) {
+            $phone = InviteUser::phone($input['phone']);
+        }
+
         if ($roles !== null) {
             sort($roles);
             if ($roles === []) {
@@ -82,7 +87,7 @@ final class UpdateUser
 
         UserAdminRules::assertMayManage($actor, $user);
 
-        return DB::transaction(function () use ($user, $roles, $extra, $name, $title, $currentRoles, $currentExtra): User {
+        return DB::transaction(function () use ($user, $roles, $extra, $name, $title, $phone, $currentRoles, $currentExtra): User {
             $before = [];
             $after = [];
 
@@ -105,6 +110,12 @@ final class UpdateUser
                 $before['title'] = $user->title;
                 $after['title'] = $title;
                 $user->title = $title;
+            }
+
+            if ($phone !== $user->phone) {
+                $before['phone'] = $user->phone;
+                $after['phone'] = $phone;
+                $user->phone = $phone;
             }
 
             if ($after === []) {

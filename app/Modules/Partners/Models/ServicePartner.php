@@ -8,6 +8,7 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Partners\Domain\AccountStatus;
 use App\Modules\Partners\Domain\PartnerSource;
 use App\Modules\Partners\Domain\VerificationStatus;
+use App\Shared\Geo\GeoPoint;
 use App\Shared\Models\Concerns\HasVersion;
 use Database\Factories\ServicePartnerFactory;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
@@ -28,7 +29,10 @@ use Illuminate\Support\Carbon;
  * @property string $email
  * @property string $city
  * @property string $address
- * @property list<array{city: string, radiusKm: int}> $service_areas
+ * @property list<array{city: string, radiusKm: int, placeId?: string, lat?: float, lng?: float}> $service_areas
+ * @property float|null $location_lat
+ * @property float|null $location_lng
+ * @property string|null $location_place_id
  * @property VerificationStatus $verification_status
  * @property AccountStatus $account_status
  * @property string $description
@@ -65,6 +69,8 @@ class ServicePartner extends Model
     {
         return [
             'service_areas' => 'array',
+            'location_lat' => 'float',
+            'location_lng' => 'float',
             'verification_status' => VerificationStatus::class,
             'account_status' => AccountStatus::class,
             'source' => PartnerSource::class,
@@ -143,6 +149,30 @@ class ServicePartner extends Model
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->first();
+    }
+
+    /** The business base point, when set. */
+    public function locationPoint(): ?GeoPoint
+    {
+        return GeoPoint::of($this->location_lat, $this->location_lng);
+    }
+
+    /**
+     * API `location`: `{ lat, lng, placeId? }` or null.
+     *
+     * @return array{lat: float, lng: float, placeId?: string}|null
+     */
+    public function locationApi(): ?array
+    {
+        if ($this->location_lat === null || $this->location_lng === null) {
+            return null;
+        }
+        $out = ['lat' => $this->location_lat, 'lng' => $this->location_lng];
+        if ($this->location_place_id !== null) {
+            $out['placeId'] = $this->location_place_id;
+        }
+
+        return $out;
     }
 
     public function isBookable(): bool

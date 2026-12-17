@@ -13,6 +13,7 @@ use App\Modules\Partners\Models\PartnerPortfolioItem;
 use App\Modules\Partners\Models\PartnerService;
 use App\Modules\Partners\Models\PartnerVerification;
 use App\Modules\Partners\Models\ServicePartner;
+use App\Modules\Partners\Support\PartnerInput;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -72,7 +73,7 @@ final class ServicePartnerResource extends JsonResource
                 'startingPrice' => $s->starting_price,
                 'description' => $s->description,
             ], fn ($v) => $v !== null))->values()->all(),
-            'serviceAreas' => $p->service_areas,
+            'serviceAreas' => PartnerInput::canonicalAreas($p->service_areas),
             'verification' => $p->verification_status->value,
             'accountStatus' => $p->account_status->value,
             'description' => $p->description,
@@ -115,6 +116,7 @@ final class ServicePartnerResource extends JsonResource
             'relationshipManagerId' => $p->relationship_manager_id,
             'logoColor' => $p->logo_color,
             'version' => $p->version,
-        ], fn ($v) => $v !== null);
+            'location' => $p->locationApi(),
+        ], fn ($v, $k) => $v !== null || $k === 'location', ARRAY_FILTER_USE_BOTH);
     }
 }

@@ -13,6 +13,7 @@ use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\CatalogNames;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventActivity;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Events\Support\Outbox;
@@ -91,7 +92,7 @@ final class SendQuotationRequests
             $date = $event->dateString();
             $availability = $date === null ? new Collection : PartnerAvailability::query()
                 ->whereIn('partner_id', $ids)->whereDate('date', $date)->get();
-            $results = Eligibility::evaluate($sr->service_category_id, $event->location, $date, $partners, $availability);
+            $results = Eligibility::evaluate($sr->service_category_id, $event->location, $date, $partners, $availability, point: EventCoordinates::point($event));
 
             $service = CatalogNames::service($sr->service_category_id);
             $latestRevision = InvitationAccess::latestRevision($sr->id);

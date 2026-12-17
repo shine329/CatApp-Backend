@@ -53,6 +53,7 @@ final class InviteUser
             title: $v['title'],
             partnerId: null,
             avatarColor: null,
+            phone: $v['phone'],
         );
         self::sendEmail($user, $token);
 
@@ -65,7 +66,7 @@ final class InviteUser
      * super admin) and extra permissions.
      *
      * @param  array<string, mixed>  $input
-     * @return array{name: string, email: string, title: ?string, roles: list<string>, extraPermissions: list<string>}
+     * @return array{name: string, email: string, title: ?string, phone: ?string, roles: list<string>, extraPermissions: list<string>}
      */
     public static function validatedStaff(User $actor, array $input): array
     {
@@ -77,6 +78,7 @@ final class InviteUser
             HttpError::throw(422, 'Use at most 120 characters.', ['title' => ['Too long']]);
         }
         $title = is_string($title) && trim($title) !== '' ? trim($title) : null;
+        $phone = self::phone($input['phone'] ?? null);
 
         $roles = self::stringList($input['roles'] ?? null, 'roles');
         if ($roles === []) {
@@ -102,7 +104,7 @@ final class InviteUser
 
         self::assertEmailFree($email);
 
-        return ['name' => $name, 'email' => $email, 'title' => $title, 'roles' => $roles, 'extraPermissions' => $extra];
+        return ['name' => $name, 'email' => $email, 'title' => $title, 'phone' => $phone, 'roles' => $roles, 'extraPermissions' => $extra];
     }
 
     /**
@@ -138,6 +140,28 @@ final class InviteUser
             Log::error('Invitation email failed', ['user_id' => $user->id, 'exception' => $e->getMessage()]);
             report($e);
         }
+    }
+
+    /**
+     * Optional staff contact number: a 10-digit Indian mobile (stored as +91…)
+     * or an international number starting with +. Empty means none.
+     */
+    public static function phone(mixed $phone): ?string
+    {
+        if ($phone === null || (is_string($phone) && trim($phone) === '')) {
+            return null;
+        }
+        if (! is_string($phone)) {
+            HttpError::throw(422, 'Enter a valid phone number.', ['phone' => ['Invalid']]);
+        }
+        $digits = preg_replace('/[\s\-().]/', '', $phone) ?? '';
+        if (preg_match('/^(?:\+?91)?([6-9]\d{9})$/', $digits, $m) === 1) {
+            return '+91'.$m[1];
+        }
+        if (preg_match('/^\+[1-9]\d{7,14}$/', $digits) === 1) {
+            return $digits;
+        }
+        HttpError::throw(422, 'Enter a 10-digit mobile number, or an international number starting with +.', ['phone' => ['Invalid']]);
     }
 
     public static function name(mixed $name): string
@@ -205,15 +229,17 @@ final class InviteUser
         ?string $title,
         ?string $partnerId,
         ?string $avatarColor,
+        ?string $phone = null,
     ): array {
         try {
-            return DB::transaction(function () use ($actor, $name, $email, $workspace, $roles, $extraPermissions, $title, $partnerId, $avatarColor): array {
+            return DB::transaction(function () use ($actor, $name, $email, $workspace, $roles, $extraPermissions, $title, $partnerId, $avatarColor, $phone): array {
                 $user = User::query()->create([
                     'name' => $name,
                     'email' => $email,
                     // Unusable until the invitation is accepted.
                     'password' => Hash::make(Str::random(64)),
                     'title' => $title,
+                    'phone' => $phone,
                     'status' => UserStatus::Invited,
                     'workspace' => $workspace,
                     'partner_id' => $partnerId,

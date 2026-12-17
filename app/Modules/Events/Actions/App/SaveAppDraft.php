@@ -14,6 +14,7 @@ use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\AppEventAccess;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventAttachments;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Identity\Models\CustomerAccount;
 use App\Shared\Http\Concurrency\VersionCheck;
@@ -82,6 +83,7 @@ final class SaveAppDraft
     /** @param array<string, mixed> $in */
     private function apply(Event $e, array $in): void
     {
+        EventCoordinates::apply($e, $in);
         $map = [
             'name' => 'name', 'customCategoryName' => 'custom_category_name', 'location' => 'location', 'venueName' => 'venue_name',
             'venueAddress' => 'venue_address', 'otherServicesNote' => 'other_services_note', 'description' => 'description',

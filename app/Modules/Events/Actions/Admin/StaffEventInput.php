@@ -14,6 +14,7 @@ use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\EventSetting;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Support\Errors;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Files\Models\Attachment;
 
 /**
@@ -28,7 +29,7 @@ use App\Modules\Files\Models\Attachment;
  * @phpstan-type ServiceInput array{service: ServiceCategory, answers: array<string, mixed>, notes: string}
  * @phpstan-type Input array{
  *     name: string, categoryId: string|null, date: string|null, dateFlexible: bool, startTime: string|null, endTime: string|null,
- *     guestCount: int|null, location: string, venueName: string|null, setting: EventSetting, description: string, budget: Budget,
+ *     guestCount: int|null, location: string, locationLat: float|null, locationLng: float|null, locationPlaceId: string|null, venueName: string|null, setting: EventSetting, description: string, budget: Budget,
  *     preferences: list<string>, leadSource: LeadSource, priority: Priority, services: list<ServiceInput>, attachments: list<Attachment>,
  *     internalNote: string|null, customerVisibleNotes: string|null
  * }
@@ -88,6 +89,8 @@ final class StaffEventInput
         if (mb_strlen($location) > 200) {
             $errors['location'] = ['Use at most 200 characters'];
         }
+        [$coordinates, $coordinateErrors] = EventCoordinates::parse($in);
+        $errors = [...$errors, ...$coordinateErrors];
         $venueName = self::optionalStr($in['venueName'] ?? null);
         if ($venueName !== null && mb_strlen($venueName) > 160) {
             $errors['venueName'] = ['Use at most 160 characters'];
@@ -155,6 +158,9 @@ final class StaffEventInput
             'endTime' => $end,
             'guestCount' => $guestCount,
             'location' => $location,
+            'locationLat' => $coordinates['locationLat'] ?? null,
+            'locationLng' => $coordinates['locationLng'] ?? null,
+            'locationPlaceId' => $coordinates['locationPlaceId'] ?? null,
             'venueName' => $venueName,
             'setting' => $setting,
             'description' => $description,

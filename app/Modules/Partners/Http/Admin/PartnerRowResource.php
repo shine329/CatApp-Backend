@@ -17,6 +17,9 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 final class PartnerRowResource extends JsonResource
 {
+    /** Distance from the list's `nearLat`/`nearLng` point, when given. */
+    public ?float $distanceKm = null;
+
     /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
@@ -39,6 +42,8 @@ final class PartnerRowResource extends JsonResource
             'reviewCount' => $p->rating_count,
             'logoColor' => $p->logo_color,
             'dailyCapacity' => $p->daily_capacity,
+            'location' => $p->locationApi(),
+            'distanceKm' => $this->distanceKm,
         ];
     }
 }

@@ -82,6 +82,9 @@ final class CreateEventOnBehalf
             $event->end_time = $input['endTime'];
             $event->guest_count = $input['guestCount'];
             $event->location = $input['location'];
+            $event->location_lat = $input['locationLat'];
+            $event->location_lng = $input['locationLng'];
+            $event->location_place_id = $input['locationPlaceId'];
             $event->venue_name = $input['venueName'];
             $event->setting = $input['setting'];
             $event->description = $input['description'];

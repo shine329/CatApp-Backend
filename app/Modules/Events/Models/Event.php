@@ -44,6 +44,9 @@ use Illuminate\Support\Carbon;
  * @property int|null $guest_count
  * @property string $location
  * @property bool $location_undecided
+ * @property float|null $location_lat
+ * @property float|null $location_lng
+ * @property string|null $location_place_id
  * @property VenueKind $venue_kind
  * @property string|null $venue_name
  * @property string $venue_address
@@ -130,6 +133,8 @@ class Event extends Model
             'alternative_dates' => 'array',
             'guest_count' => 'integer',
             'location_undecided' => 'boolean',
+            'location_lat' => 'float',
+            'location_lng' => 'float',
             'venue_kind' => VenueKind::class,
             'setting' => EventSetting::class,
             'budget_mode' => BudgetMode::class,

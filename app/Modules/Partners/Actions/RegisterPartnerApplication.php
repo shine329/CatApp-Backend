@@ -28,7 +28,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class RegisterPartnerApplication
 {
-    private const KEYS = ['businessName', 'contactName', 'phone', 'email', 'city', 'address', 'services', 'serviceAreas', 'description', 'yearsOfExperience'];
+    private const KEYS = ['businessName', 'contactName', 'phone', 'email', 'city', 'address', 'services', 'serviceAreas', 'description', 'yearsOfExperience', 'location'];
 
     public function __construct(private readonly CreatePartner $createPartner) {}
 
@@ -58,8 +58,9 @@ final class RegisterPartnerApplication
             'services' => is_array($ids) ? array_map(fn ($id) => is_string($id) ? ['serviceCategoryId' => $id] : $id, $ids) : $ids,
             'serviceAreas' => is_array($areas)
                 ? array_values(array_map(
-                    fn ($c) => ['city' => $c, 'radiusKm' => 25],
-                    array_filter($areas, fn ($c) => is_string($c) && trim($c) !== ''),
+                    // City names (radius 25 km) or ServiceArea objects with a picked place.
+                    fn ($c) => is_string($c) ? ['city' => $c, 'radiusKm' => 25] : $c,
+                    array_filter($areas, fn ($c) => is_array($c) || (is_string($c) && trim($c) !== '')),
                 ))
                 : $areas,
         ], self::KEYS, creating: true, activeServicesOnly: true);

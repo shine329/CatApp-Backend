@@ -9,6 +9,7 @@ use App\Modules\Identity\Domain\Workspace;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\HttpError;
 use App\Modules\Partners\Domain\CommissionModel;
+use App\Shared\Geo\GeoPoint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -30,7 +31,7 @@ final class PartnerInput
     /** Keys staff may set on create and update (spec § 5.3). */
     public const STAFF_KEYS = [
         'businessName', 'contactName', 'phone', 'email', 'city', 'address', 'services', 'serviceAreas',
-        'description', 'yearsOfExperience', 'dailyCapacity', 'packages', 'relationshipManagerId', 'logoColor', 'commission',
+        'description', 'yearsOfExperience', 'dailyCapacity', 'packages', 'relationshipManagerId', 'logoColor', 'commission', 'location',
     ];
 
     /** Keys a partner may change on their own profile (spec § 5.5). */
@@ -119,6 +120,7 @@ final class PartnerInput
                 'dailyCapacity' => $this->dailyCapacity($value),
                 'services' => $this->services($value),
                 'serviceAreas' => $this->serviceAreas($value),
+                'location' => $this->location($value),
                 'packages' => $this->packages($value),
                 'relationshipManagerId' => $this->relationshipManager($value),
                 'logoColor' => $this->logoColor($value),
@@ -245,7 +247,7 @@ final class PartnerInput
         return array_values($out);
     }
 
-    /** @return list<array{city: string, radiusKm: int}>|null */
+    /** @return list<array{city: string, radiusKm: int, placeId?: string, lat?: float, lng?: float}>|null */
     private function serviceAreas(mixed $value): ?array
     {
         if ($value === null) {
@@ -267,10 +269,78 @@ final class PartnerInput
             if ($radius === null || $radius < 1 || $radius > 500) {
                 return $this->fail('serviceAreas', 'Radius must be 1–500 km');
             }
-            $out[mb_strtolower($city)] = ['city' => $city, 'radiusKm' => $radius];
+            $area = ['city' => $city, 'radiusKm' => $radius];
+
+            $placeId = $item['placeId'] ?? null;
+            if ($placeId !== null && $placeId !== '') {
+                if (! is_string($placeId) || mb_strlen(trim($placeId)) > 255) {
+                    return $this->fail('serviceAreas', 'Place ids must be text under 255 characters');
+                }
+                $area['placeId'] = trim($placeId);
+            }
+            [$point, $pointError] = GeoPoint::parse($item['lat'] ?? null, $item['lng'] ?? null);
+            if ($pointError !== null) {
+                return $this->fail('serviceAreas', $pointError);
+            }
+            if ($point !== null) {
+                $area['lat'] = $point->lat;
+                $area['lng'] = $point->lng;
+            }
+
+            // Same place twice: the later row wins (by place id, else by city name).
+            $out[isset($area['placeId']) ? 'p:'.$area['placeId'] : 'c:'.mb_strtolower($city)] = $area;
         }
 
         return array_values($out);
+    }
+
+    /**
+     * Canonical form of stored service areas (key order is not kept by
+     * jsonb), so before/after comparisons see only real changes.
+     *
+     * @param  array<array-key, mixed>  $areas
+     * @return list<array{city: string, radiusKm: int, placeId?: string, lat?: float, lng?: float}>
+     */
+    public static function canonicalAreas(array $areas): array
+    {
+        $out = [];
+        foreach ($areas as $a) {
+            if (! is_array($a) || ! is_string($a['city'] ?? null)) {
+                continue;
+            }
+            $area = ['city' => $a['city'], 'radiusKm' => (int) ($a['radiusKm'] ?? 25)];
+            if (is_string($a['placeId'] ?? null)) {
+                $area['placeId'] = $a['placeId'];
+            }
+            if (is_numeric($a['lat'] ?? null) && is_numeric($a['lng'] ?? null)) {
+                $area['lat'] = (float) $a['lat'];
+                $area['lng'] = (float) $a['lng'];
+            }
+            $out[] = $area;
+        }
+
+        return $out;
+    }
+
+    /** @return array{lat: float, lng: float, placeId: string|null}|false|null false = clear */
+    private function location(mixed $value): array|false|null
+    {
+        if ($value === null) {
+            return false;
+        }
+        if (! is_array($value)) {
+            return $this->fail('location', 'Send the location as { lat, lng, placeId? }');
+        }
+        [$point, $error] = GeoPoint::parse($value['lat'] ?? null, $value['lng'] ?? null);
+        if ($error !== null || $point === null) {
+            return $this->fail('location', $error ?? 'Send both latitude and longitude');
+        }
+        $placeId = $value['placeId'] ?? null;
+        if ($placeId !== null && (! is_string($placeId) || mb_strlen(trim($placeId)) > 255)) {
+            return $this->fail('location', 'Place ids must be text under 255 characters');
+        }
+
+        return ['lat' => $point->lat, 'lng' => $point->lng, 'placeId' => is_string($placeId) && trim($placeId) !== '' ? trim($placeId) : null];
     }
 
     /** @return list<array{id: string|null, serviceCategoryId: string, name: string, description: string, startingPrice: int|null}>|null */

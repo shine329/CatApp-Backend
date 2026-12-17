@@ -28,6 +28,14 @@ return [
         'key' => env('RESEND_KEY'),
     ],
 
+    // Google Maps Platform. The browser key is public by design (restricted by
+    // HTTP referrer, served by GET /public/config); the server key is for the
+    // Geocoding API in catapp:geocode-areas and is never sent to clients.
+    'google_maps' => [
+        'browser_key' => env('GOOGLE_MAPS_BROWSER_KEY'),
+        'server_key' => env('GOOGLE_MAPS_SERVER_KEY'),
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

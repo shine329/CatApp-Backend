@@ -52,10 +52,27 @@ final class PartnerWriter
             }
             $old = $partner->getAttribute($column);
             $new = $values[$key];
+            if ($key === 'serviceAreas' && is_array($old)) {
+                $old = PartnerInput::canonicalAreas($old);
+            }
             if ($old !== $new) {
                 $before[$key] = $old;
                 $after[$key] = $new;
                 $partner->setAttribute($column, $new);
+            }
+        }
+
+        if (array_key_exists('location', $values)) {
+            // false = clear; else { lat, lng, placeId|null }.
+            $loc = is_array($values['location']) ? $values['location'] : null;
+            $old = $partner->locationApi();
+            $new = $loc === null ? null : array_filter(['lat' => $loc['lat'], 'lng' => $loc['lng'], 'placeId' => $loc['placeId']], fn ($v) => $v !== null);
+            if ($old !== $new) {
+                $before['location'] = $old;
+                $after['location'] = $new;
+                $partner->location_lat = $loc['lat'] ?? null;
+                $partner->location_lng = $loc['lng'] ?? null;
+                $partner->location_place_id = $loc['placeId'] ?? null;
             }
         }
 

@@ -12,6 +12,7 @@ use App\Modules\Events\Domain\EventSetting;
 use App\Modules\Events\Domain\VenueKind;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventAttachments;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Identity\Models\CustomerAccount;
 
@@ -78,6 +79,11 @@ final class AppDraftInput
         $text('description', 5000, false);
         foreach (['dateUndecided', 'dateFlexible', 'locationUndecided', 'needsServiceHelp'] as $k) {
             $bool($k);
+        }
+        [$coordinates, $coordinateErrors] = EventCoordinates::parse($b);
+        $errors = [...$errors, ...$coordinateErrors];
+        if ($coordinates !== null) {
+            $out = [...$out, ...$coordinates];
         }
 
         if (array_key_exists('categoryId', $b)) {

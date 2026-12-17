@@ -14,6 +14,7 @@ use App\Modules\Partners\Actions\ReviewPartnerDocument;
 use App\Modules\Partners\Actions\UpdatePartner;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Partners\Queries\PartnerList;
+use App\Shared\Geo\GeoQuery;
 use App\Shared\Http\Concurrency\VersionCheck;
 use App\Shared\Http\Query\ListQuery;
 use App\Shared\Http\Responses\ApiResponse;
@@ -26,12 +27,14 @@ final class PartnerController
     /** `GET /admin/partners` — paginated `PartnerRow` (partners.view). */
     public function index(Request $request): JsonResponse
     {
-        $page = PartnerList::page(ListQuery::from($request));
+        $page = PartnerList::page(ListQuery::from($request), GeoQuery::point($request, 'nearLat', 'nearLng'));
 
-        return ApiResponse::paginated($page, function (mixed $p) use ($request): array {
-            assert($p instanceof ServicePartner);
+        return ApiResponse::paginated($page, function (mixed $row) use ($request): array {
+            assert(is_array($row) && $row['partner'] instanceof ServicePartner);
+            $resource = new PartnerRowResource($row['partner']);
+            $resource->distanceKm = is_float($row['distanceKm'] ?? null) ? $row['distanceKm'] : null;
 
-            return (new PartnerRowResource($p))->toArray($request);
+            return $resource->toArray($request);
         });
     }
 

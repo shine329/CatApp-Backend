@@ -617,6 +617,7 @@ paths:
                 roles: { type: array, minItems: 1, items: { type: string } }
                 extraPermissions: { type: array, items: { type: string } }
                 title: { type: string }
+                phone: { type: [string, 'null'], description: '10-digit Indian mobile (stored as +91…) or +international; empty clears' }
                 password: { type: string, minLength: 8, maxLength: 72, format: password }
       responses:
         "201":
@@ -660,6 +661,7 @@ paths:
                 roles: { type: array, minItems: 1, items: { type: string } }
                 extraPermissions: { type: array, items: { type: string } }
                 title: { type: string }
+                phone: { type: [string, 'null'], description: '10-digit Indian mobile (stored as +91…) or +international; empty clears' }
       responses:
         '201':
           description: Created
@@ -703,6 +705,7 @@ paths:
                 extraPermissions: { type: array, items: { type: string } }
                 name: { type: string }
                 title: { type: string }
+                phone: { type: [string, 'null'], description: '10-digit Indian mobile (stored as +91…) or +international; empty clears' }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1221,7 +1224,16 @@ paths:
       tags: [App]
       operationId: appListPartners
       summary: Verified, active partners (customer-safe shape, unpaginated, by name)
+      description: |
+        With `lat` + `lng`, every partner is still listed (sorting, not filtering), nearest first by
+        `distanceKm` (null last), each with `servesHere`. Areas without coordinates never cover a bare
+        point and give no distance: run `catapp:geocode-areas` to fill them. `serviceCategoryId`
+        filters. (Event matching and the admin `nearLat`/`nearLng` filter stay strict.)
       security: [{ customerToken: [] }]
+      parameters:
+        - { name: lat, in: query, schema: { type: number, minimum: -90, maximum: 90 }, description: 'With lng' }
+        - { name: lng, in: query, schema: { type: number, minimum: -180, maximum: 180 }, description: 'With lat' }
+        - { name: serviceCategoryId, in: query, schema: { type: string }, description: 'Only partners offering this service' }
       responses:
         '200':
           description: OK
@@ -1233,6 +1245,7 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: '#/components/schemas/PartnerProfilePublic' } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /app/partners/{id}:
     get:
       tags: [App]
@@ -1266,6 +1279,8 @@ paths:
         - { name: verification, in: query, schema: { type: string }, description: 'Comma-separated PartnerVerification values' }
         - { name: accountStatus, in: query, schema: { $ref: '#/components/schemas/PartnerAccountStatus' } }
         - { name: minRating, in: query, schema: { type: number, minimum: 0, maximum: 5 }, description: 'Above 0 excludes unrated partners' }
+        - { name: nearLat, in: query, schema: { type: number, minimum: -90, maximum: 90 }, description: 'With nearLng: only partners covering this point, sorted by distanceKm (null last; sort breaks ties). `city` then becomes the name fallback for areas without coordinates.' }
+        - { name: nearLng, in: query, schema: { type: number, minimum: -180, maximum: 180 } }
         - { name: sort, in: query, schema: { type: string, enum: [businessName, reference, contactName, city, coverage, verification, accountStatus, dailyCapacity, rating, reviewCount, logoColor, activeBookings, responseRate, avgResponseHours, createdAt] } }
         - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
@@ -1708,6 +1723,22 @@ paths:
                 properties:
                   data: { type: array, items: { $ref: '#/components/schemas/FaqPublic' } }
         '304': { $ref: '#/components/responses/NotModified' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /public/config:
+    get:
+      tags: [Content]
+      operationId: publicConfig
+      security: []
+      summary: Client settings needed before sign-in (Google Maps browser key)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/PublicConfig' } }
         '429': { $ref: '#/components/responses/TooManyRequests' }
   /public/files/{id}:
     get:
@@ -4650,6 +4681,7 @@ components:
             createdAt: { type: string, format: date-time }
             lastActiveAt: { type: [string, 'null'], format: date-time }
             permissionsCount: { type: integer, description: 'Effective permissions (roles + extras)' }
+            assignedEventCount: { type: integer, description: 'Events this user is the assigned executive of (any state)' }
     UserEnvelope:
       type: object
       required: [data]
@@ -4841,8 +4873,33 @@ components:
     PartnerDocumentType: { type: string, enum: [gst, pan, fssai, trade_license, bank, id_proof, other] }
     ServiceArea:
       type: object
+      description: |
+        A city or place the partner serves. `lat` and `lng` come together or not at all. On input a
+        bare string is a city with radiusKm 25. Duplicates collapse (the later row wins) by `placeId`
+        when present, else by lower-cased city. With coordinates, an event with coordinates is
+        covered within `radiusKm` (haversine); without, the city name is matched (case-insensitive).
       required: [city, radiusKm]
-      properties: { city: { type: string }, radiusKm: { type: integer, minimum: 1, maximum: 500 } }
+      properties:
+        city: { type: string, maxLength: 120, description: 'Display name' }
+        radiusKm: { type: integer, minimum: 1, maximum: 500 }
+        placeId: { type: string, maxLength: 255, description: 'Google place id' }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+    GeoLocation:
+      type: object
+      description: 'A partner''s business base point.'
+      required: [lat, lng]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        placeId: { type: string, maxLength: 255 }
+    PublicConfig:
+      type: object
+      required: [googleMapsBrowserKey]
+      properties:
+        googleMapsBrowserKey:
+          type: [string, 'null']
+          description: 'Google Maps browser key (restricted by HTTP referrer; public by design). Null when not configured.'
     PartnerServiceOffer:
       type: object
       required: [serviceCategoryId]
@@ -4928,6 +4985,9 @@ components:
         relationshipManagerId: { type: string }
         logoColor: { type: string }
         version: { type: integer }
+        location:
+          oneOf: [{ $ref: '#/components/schemas/GeoLocation' }, { type: 'null' }]
+          description: 'Business base point; always present, null when not set'
     ServicePartnerEnvelope:
       type: object
       required: [data]
@@ -4951,6 +5011,9 @@ components:
         commission: { $ref: '#/components/schemas/PartnerCommission' }
         relationshipManagerId: { type: [string, 'null'], description: 'An active internal user' }
         logoColor: { type: string }
+        location:
+          oneOf: [{ $ref: '#/components/schemas/GeoLocation' }, { type: 'null' }]
+          description: 'Business base point; null clears it'
     PartnerDocumentInput:
       type: object
       required: [type, attachmentId]
@@ -4970,7 +5033,11 @@ components:
         city: { type: string }
         address: { type: string }
         serviceCategoryIds: { type: array, minItems: 1, items: { type: string }, description: 'Active service categories' }
-        serviceAreas: { type: array, items: { type: string }, description: 'City names; stored with radiusKm 25' }
+        serviceAreas:
+          type: array
+          items: { oneOf: [{ type: string }, { $ref: '#/components/schemas/ServiceArea' }] }
+          description: 'City names (stored with radiusKm 25) or ServiceArea objects with a picked place'
+        location: { $ref: '#/components/schemas/GeoLocation' }
         description: { type: string }
         yearsOfExperience: { type: integer }
         documents:
@@ -4997,6 +5064,11 @@ components:
         reviewCount: { type: integer }
         logoColor: { type: string }
         dailyCapacity: { type: integer }
+        location:
+          oneOf: [{ $ref: '#/components/schemas/GeoLocation' }, { type: 'null' }]
+        distanceKm:
+          type: [number, 'null']
+          description: 'With nearLat/nearLng: km (1 decimal) to the partner location, else to the nearest covering area centre; null otherwise'
     PartnerAvailabilityEntry:
       type: object
       required: [id, partnerId, date, kind]
@@ -5074,6 +5146,12 @@ components:
           items: { type: object, required: [name, description], properties: { name: { type: string }, description: { type: string }, startingPrice: { type: integer } } }
         reviews: { type: array, items: { type: object }, description: 'Empty until M4' }
         highlights: { type: array, items: { type: string } }
+        distanceKm:
+          type: [number, 'null']
+          description: 'Only in GET /app/partners with lat/lng: straight-line km (1 decimal) to the partner base point, else to the nearest service-area centre with coordinates (covering or not); null when the partner has no coordinates'
+        servesHere:
+          type: boolean
+          description: 'Only in GET /app/partners with lat/lng: a service area with coordinates covers the point (within its radiusKm)'
 
     # --- M1: catalogue and content (spec § 2, § 3)
     ImageReference:
@@ -5408,6 +5486,9 @@ components:
         endTime: { type: [string, 'null'], pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
         guestCount: { type: [integer, 'null'] }
         location: { type: string, maxLength: 200 }
+        locationLat: { type: [number, 'null'], minimum: -90, maximum: 90, description: 'Picked point behind location; with locationLng. Clearing location clears it' }
+        locationLng: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        locationPlaceId: { type: [string, 'null'], maxLength: 255, description: 'Google place id' }
         venueName: { type: [string, 'null'], maxLength: 160 }
         setting: { $ref: '#/components/schemas/EventSetting' }
         description: { type: string, maxLength: 5000 }
@@ -5431,6 +5512,9 @@ components:
         endTime: { type: [string, 'null'] }
         guestCount: { type: [integer, 'null'] }
         location: { type: string }
+        locationLat: { type: [number, 'null'], minimum: -90, maximum: 90, description: 'Picked point behind location; with locationLng. Clearing location clears it' }
+        locationLng: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        locationPlaceId: { type: [string, 'null'], maxLength: 255, description: 'Google place id' }
         venueName: { type: [string, 'null'] }
         setting: { $ref: '#/components/schemas/EventSetting' }
         description: { type: string }
@@ -5463,6 +5547,9 @@ components:
         endTime: { type: string }
         guestCount: { type: integer }
         location: { type: string }
+        locationLat: { type: [number, 'null'] }
+        locationLng: { type: [number, 'null'] }
+        locationPlaceId: { type: [string, 'null'] }
         venueName: { type: string }
         setting: { $ref: '#/components/schemas/EventSetting' }
         description: { type: string }
@@ -5710,6 +5797,9 @@ components:
         endTime: { type: [string, 'null'] }
         guestCount: { type: [integer, 'null'] }
         location: { type: string, maxLength: 200 }
+        locationLat: { type: [number, 'null'], minimum: -90, maximum: 90, description: 'Picked point behind location; with locationLng. Clearing location clears it' }
+        locationLng: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        locationPlaceId: { type: [string, 'null'], maxLength: 255, description: 'Google place id' }
         locationUndecided: { type: boolean }
         venueName: { type: [string, 'null'] }
         venueKind: { type: string, enum: [home, booked, needSuggestions, need_suggestions, other, undecided] }
@@ -5743,6 +5833,9 @@ components:
         endTime: { type: [string, 'null'] }
         guestCount: { type: [integer, 'null'] }
         location: { type: string }
+        locationLat: { type: [number, 'null'] }
+        locationLng: { type: [number, 'null'] }
+        locationPlaceId: { type: [string, 'null'] }
         locationUndecided: { type: boolean }
         venueName: { type: [string, 'null'] }
         venueKind: { $ref: '#/components/schemas/VenueKind' }
@@ -5863,7 +5956,7 @@ components:
             serviceName: { type: string }
     EligibilityView:
       type: object
-      required: [partnerId, businessName, city, eligible, reasons, warnings, alreadyInvited, rating, responseRate, bookingsOnDate, capacityOnDate]
+      required: [partnerId, businessName, city, eligible, reasons, warnings, alreadyInvited, rating, responseRate, bookingsOnDate, capacityOnDate, distanceKm]
       properties:
         partnerId: { type: string }
         businessName: { type: string }
@@ -5876,6 +5969,7 @@ components:
         responseRate: { type: [integer, 'null'], description: Percent of non-withdrawn invitations answered }
         bookingsOnDate: { type: integer }
         capacityOnDate: { type: integer }
+        distanceKm: { type: [number, 'null'], description: 'km (1 decimal) from the event point to the partner location, else to the nearest covering area centre; null without event coordinates. Rows sort eligible first, then by distance (null last), then rating' }
     SendQuotationRequestsResult:
       type: object
       required: [sent, skipped]

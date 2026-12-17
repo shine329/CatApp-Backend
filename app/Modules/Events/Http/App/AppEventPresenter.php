@@ -10,6 +10,7 @@ use App\Modules\Events\Models\ActivityEntry;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\EventAttachments;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Proposals\Integration\CustomerOffers;
@@ -58,6 +59,7 @@ final class AppEventPresenter
             'endTime' => $e->end_time,
             'guestCount' => $e->guest_count,
             'location' => $e->location,
+            ...EventCoordinates::present($e),
             'locationUndecided' => $e->location_undecided,
             'venueName' => $e->venue_name,
             'venueKind' => $e->venue_kind->value,

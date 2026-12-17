@@ -6,6 +6,7 @@ namespace App\Modules\Sourcing\Queries;
 
 use App\Modules\Events\Domain\Eligibility;
 use App\Modules\Events\Models\Event;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
 use App\Modules\Partners\Models\PartnerAvailability;
@@ -20,8 +21,9 @@ use Illuminate\Support\Facades\DB;
  * `GET /admin/service-requests/{id}/eligible-partners` (mock `eligibleFor`,
  * M2 spec § 4.2): every partner offering the service (any status),
  * evaluated with the M1 eligibility rules for the event's city and date
- * (bookings arrive in M3). Sorted eligible first, then rating descending
- * (no rating = 0); ties keep the partners' creation order.
+ * (bookings arrive in M3). Sorted eligible first, then `distanceKm`
+ * ascending (null last), then rating descending (no rating = 0); ties keep
+ * the partners' creation order.
  */
 final class EligiblePartners
 {
@@ -55,7 +57,7 @@ final class EligiblePartners
         $stats = PartnerStats::forMany(array_values(array_map(strval(...), $candidates->modelKeys())));
 
         $rows = [];
-        foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability) as $i => $r) {
+        foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, point: EventCoordinates::point($event)) as $i => $r) {
             $p = $r['partner'];
             $rows[] = [
                 'row' => [
@@ -70,12 +72,15 @@ final class EligiblePartners
                     'responseRate' => $stats[$p->id]['responseRate'],
                     'bookingsOnDate' => $r['bookingsOnDate'],
                     'capacityOnDate' => $r['capacityOnDate'],
+                    'distanceKm' => $r['distanceKm'],
                 ],
                 'index' => $i,
             ];
         }
-        usort($rows, fn (array $a, array $b): int => [(int) $b['row']['eligible'], $b['row']['rating'] ?? 0.0, $a['index']]
-            <=> [(int) $a['row']['eligible'], $a['row']['rating'] ?? 0.0, $b['index']]);
+        // Eligible first; then nearest (no distance last); then rating; then creation order.
+        $distance = fn (array $r): array => [$r['row']['distanceKm'] === null, $r['row']['distanceKm'] ?? 0.0];
+        usort($rows, fn (array $a, array $b): int => [(int) $b['row']['eligible'], $distance($a), $b['row']['rating'] ?? 0.0, $a['index']]
+            <=> [(int) $a['row']['eligible'], $distance($b), $a['row']['rating'] ?? 0.0, $b['index']]);
 
         return array_map(fn (array $r): array => $r['row'], $rows);
     }

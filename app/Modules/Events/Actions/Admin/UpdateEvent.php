@@ -18,6 +18,7 @@ use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\ActivityActor;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventActivity;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
@@ -33,7 +34,7 @@ use Illuminate\Support\Facades\DB;
  * a changed date may not be in the past (422). Only changed allow-listed
  * keys are written; nothing changed returns the event as is. Audit
  * `event.updated` (before/after, reason), internal activity "Event details
- * changed". Material keys (date, guest count, location, setting) append a
+ * changed". Material keys (date, guest count, location and its point, setting) append a
  * material revision to every active service request and notify the partners
  * invited to it (M2 spec § 7.6). Decision 13: the app-only fields are editable.
  */
@@ -41,7 +42,7 @@ final class UpdateEvent
 {
     public const CLOSED = 'Closed or cancelled events cannot be edited.';
 
-    private const MATERIAL = ['date', 'guestCount', 'location', 'setting'];
+    private const MATERIAL = ['date', 'guestCount', 'location', 'locationLat', 'locationLng', 'setting'];
 
     public function __construct(
         private readonly EventVisibility $visibility,
@@ -77,6 +78,14 @@ final class UpdateEvent
                     continue;
                 }
                 $changed[$key] = $value;
+            }
+            // New text without a new point: the old point described the old text.
+            if (array_key_exists('location', $changed) && ! array_key_exists('locationLat', $patch)) {
+                foreach (EventCoordinates::KEYS as $k) {
+                    if (($before[$k] ?? null) !== null) {
+                        $changed[$k] = null;
+                    }
+                }
             }
             if ($changed === []) {
                 return $e;
@@ -168,6 +177,11 @@ final class UpdateEvent
         $bool('dateUndecided');
         $bool('locationUndecided');
         $bool('needsServiceHelp');
+        [$coordinates, $coordinateErrors] = EventCoordinates::parse($b);
+        $errors = [...$errors, ...$coordinateErrors];
+        if ($coordinates !== null) {
+            $out = [...$out, ...$coordinates];
+        }
 
         if (array_key_exists('date', $b)) {
             $d = $b['date'];
@@ -273,6 +287,9 @@ final class UpdateEvent
             'endTime' => $e->end_time = is_string($v) ? $v : null,
             'guestCount' => $e->guest_count = is_int($v) ? $v : null,
             'location' => $e->location = (string) $v,
+            'locationLat' => $e->location_lat = is_float($v) ? $v : null,
+            'locationLng' => $e->location_lng = is_float($v) ? $v : null,
+            'locationPlaceId' => $e->location_place_id = is_string($v) ? $v : null,
             'venueName' => $e->venue_name = is_string($v) ? $v : null,
             'setting' => $e->setting = EventSetting::from((string) $v),
             'description' => $e->description = (string) $v,

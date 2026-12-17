@@ -57,6 +57,14 @@ final class UserRows
             $extra[(string) $row->user_id][] = (string) $row->permission;
         }
 
+        // Events each user is the assigned executive of (any state), for the Executives page.
+        /** @var array<string, int> $assigned */
+        $assigned = [];
+        foreach (DB::table('events')->whereIn('assigned_executive_id', $ids)->groupBy('assigned_executive_id')
+            ->selectRaw('assigned_executive_id, count(*) as n')->get() as $row) {
+            $assigned[(string) $row->assigned_executive_id] = (int) $row->n;
+        }
+
         $out = [];
         foreach ($users as $u) {
             $effective = array_intersect(Permissions::keys(), array_unique([...($rolePerms[$u->id] ?? []), ...($extra[$u->id] ?? [])]));
@@ -78,6 +86,7 @@ final class UserRows
                 'createdAt' => $u->created_at?->toIso8601ZuluString(),
                 'lastActiveAt' => $u->last_active_at?->toIso8601ZuluString(),
                 'permissionsCount' => count($effective),
+                'assignedEventCount' => $assigned[$u->id] ?? 0,
             ], fn ($v) => $v !== null);
         }
 

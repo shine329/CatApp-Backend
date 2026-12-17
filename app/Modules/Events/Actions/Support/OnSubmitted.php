@@ -10,6 +10,7 @@ use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\CatalogNames;
+use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\Outbox;
 use App\Modules\Identity\Domain\UserStatus;
 use App\Modules\Identity\Models\User;
@@ -97,7 +98,7 @@ final class OnSubmitted
                 .($event->guest_count !== null && $event->guest_count > 0 ? " · {$event->guest_count} guests" : '')
                 .'. CatApp will send details if you are shortlisted.';
 
-            foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability) as $result) {
+            foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, point: EventCoordinates::point($event)) as $result) {
                 if (! $result['eligible']) {
                     continue;
                 }
