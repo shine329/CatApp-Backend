@@ -45,6 +45,30 @@ return [
         'show_code' => filter_var(env('OTP_SHOW_CODE', true), FILTER_VALIDATE_BOOL),
     ],
 
+    // M2 sourcing & offers (spec § 8, decision 4): defaults = the console mock seed.
+    // Money in paise, rates in basis points. A settings table replaces this later.
+    'sourcing' => [
+        'quotation' => [
+            'default_validity_days' => (int) env('QUOTATION_DEFAULT_VALIDITY_DAYS', 30),
+            'default_deadline_hours' => (int) env('QUOTATION_DEFAULT_DEADLINE_HOURS', 48),
+        ],
+        'invitation' => [
+            // Invitations expire this long after their deadline (sourcing:expire-invitations).
+            'expiry_grace_hours' => (int) env('INVITATION_EXPIRY_GRACE_HOURS', 72),
+        ],
+        'proposal' => [
+            'default_validity_days' => (int) env('PROPOSAL_DEFAULT_VALIDITY_DAYS', 14),
+            // A package total above this needs a second person's approval; 0 = always.
+            'approval_threshold' => (int) env('PROPOSAL_APPROVAL_THRESHOLD', 50000000),
+            'require_approval_for_overrides' => filter_var(env('PROPOSAL_REQUIRE_APPROVAL_FOR_OVERRIDES', true), FILTER_VALIDATE_BOOL),
+            'payment_terms' => env('PROPOSAL_PAYMENT_TERMS', '30% advance to confirm the booking. Balance due 7 days before the event. Payments are verified manually by CatApp accounts.'),
+        ],
+        'payments' => [
+            'default_advance_bp' => (int) env('PAYMENTS_DEFAULT_ADVANCE_BP', 3000),
+            'advance_due_days' => (int) env('PAYMENTS_ADVANCE_DUE_DAYS', 3),
+        ],
+    ],
+
     'customer_tokens' => [
         'ttl_days' => 60,
     ],

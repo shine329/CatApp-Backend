@@ -16,6 +16,7 @@ use App\Modules\Events\Support\EventActivity;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
+use App\Modules\Sourcing\Integration\InvitationLifecycle;
 use App\Shared\Http\Concurrency\VersionCheck;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -26,7 +27,8 @@ use Illuminate\Support\Facades\DB;
  * service-request version (spec § 6.7); cancelled → 409; reason required
  * (422). Appends a revision and sets answers/notes; audit
  * `service_request.requirements_changed`; internal activity. Material changes
- * notify invited partners from M2 (no invitations exist in M1).
+ * notify every active user of partners with a live or quoted invitation
+ * (outbox `quotation_request`, M2 spec § 7.6).
  */
 final class UpdateRequirements
 {
@@ -70,7 +72,10 @@ final class UpdateRequirements
             }
 
             $before = $locked->answers;
-            ServiceRequests::appendRevision($locked, $answers, $notes, ChangedBy::staff($actor), $reason, $material);
+            $revision = ServiceRequests::appendRevision($locked, $answers, $notes, ChangedBy::staff($actor), $reason, $material);
+            if ($material) {
+                InvitationLifecycle::requirementsChanged($locked, $reason, $revision->version, $actor);
+            }
             $locked->answers = $answers;
             $locked->notes = $notes;
             $locked->save();

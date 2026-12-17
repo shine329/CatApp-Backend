@@ -9,10 +9,12 @@ use App\Modules\Events\Domain\ServiceRequestStatus;
 use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
+use App\Modules\Sourcing\Domain\InvitationStatus;
 use App\Shared\Http\Query\ListQuery;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -70,8 +72,7 @@ final class ServiceRequestList
             $query->whereNotNull('events.date')->where('events.date', $op, $v);
         }
         if ($list->bool('overdueInvitations') === true) {
-            // Invitations arrive in M2: no service request has overdue ones yet.
-            $query->whereRaw('1 = 0');
+            $query->whereExists(self::overdueInvitationQuery());
         }
         if ($list->search !== null) {
             $like = EventList::like($list->search);
@@ -93,7 +94,7 @@ final class ServiceRequestList
         match ($key) {
             'categoryName' => $query->orderBy(DB::table('service_categories')->selectRaw(EventList::localized('service_categories.name'))->whereColumn('service_categories.id', 'service_requests.service_category_id')->limit(1), $dir),
             'executive' => $query->orderBy(DB::table('users')->select('name')->whereColumn('users.id', 'events.assigned_executive_id')->limit(1), $dir),
-            'overdueInvitations' => null,
+            'overdueInvitations' => $query->orderBy(self::overdueInvitationQuery()->selectRaw('count(*)'), $dir),
             'eventDate' => DB::getDriverName() === 'pgsql'
                 ? $query->orderByRaw("events.date {$dir} nulls last")
                 : $query->orderByRaw("events.date is null, events.date {$dir}"),
@@ -105,5 +106,42 @@ final class ServiceRequestList
         $page = $list->paginate($query);
 
         return $page;
+    }
+
+    /** Open invitations of the outer service request past their deadline (M2 spec § 7.6). */
+    public static function overdueInvitationQuery(): QueryBuilder
+    {
+        return DB::table('quotation_requests')
+            ->whereColumn('quotation_requests.service_request_id', 'service_requests.id')
+            ->whereIn('quotation_requests.status', InvitationStatus::openValues())
+            ->whereNotNull('quotation_requests.deadline')
+            ->where('quotation_requests.deadline', '<', Carbon::now());
+    }
+
+    /**
+     * Overdue open invitations per service request.
+     *
+     * @param  list<string>  $serviceRequestIds
+     * @return array<string, int>
+     */
+    public static function overdueInvitationCounts(array $serviceRequestIds): array
+    {
+        if ($serviceRequestIds === []) {
+            return [];
+        }
+
+        /** @var array<string, int> $counts */
+        $counts = DB::table('quotation_requests')
+            ->whereIn('service_request_id', $serviceRequestIds)
+            ->whereIn('status', InvitationStatus::openValues())
+            ->whereNotNull('deadline')
+            ->where('deadline', '<', Carbon::now())
+            ->groupBy('service_request_id')
+            ->selectRaw('service_request_id, count(*) as n')
+            ->pluck('n', 'service_request_id')
+            ->map(fn ($n): int => (int) $n)
+            ->all();
+
+        return $counts;
     }
 }

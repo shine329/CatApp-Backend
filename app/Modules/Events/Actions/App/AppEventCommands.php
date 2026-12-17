@@ -165,7 +165,8 @@ final class AppEventCommands
             if (! $event->isOpen()) {
                 throw Errors::conflict(self::NOT_CANCELLABLE);
             }
-            // No bookings exist in M1, so the event is cancelled now (spec § 6.6).
+            // No bookings exist before M3, so the event is cancelled now (spec § 6.6):
+            // open invitations are withdrawn and accepted lines released (M2 § 7.6).
             $this->cancel->byCustomer($event, $reason, $this->access->owner($account));
         });
     }

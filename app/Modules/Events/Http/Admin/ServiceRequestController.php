@@ -15,7 +15,7 @@ use App\Shared\Http\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
-/** `/api/v1/admin/service-requests` (M1 spec § 6.5). */
+/** `/api/v1/admin/service-requests` (M1 spec § 6.5; `overdueInvitations` from M2 § 7.6). */
 final class ServiceRequestController
 {
     public function index(Request $request, ServiceRequestList $list): JsonResponse
@@ -24,6 +24,7 @@ final class ServiceRequestController
         /** @var list<ServiceRequest> $items */
         $items = $page->items();
         $views = ServiceRequestPresenter::views($items);
+        $overdue = ServiceRequestList::overdueInvitationCounts(array_map(fn (ServiceRequest $sr): string => $sr->id, $items));
 
         $rows = [];
         foreach ($items as $i => $sr) {
@@ -34,7 +35,7 @@ final class ServiceRequestController
                 'eventName' => $e->name,
                 'eventDate' => $e->dateString(),
                 'executive' => UserRef::of($e->executive),
-                'overdueInvitations' => 0,
+                'overdueInvitations' => $overdue[$sr->id] ?? 0,
             ], fn ($v) => $v !== null);
         }
 

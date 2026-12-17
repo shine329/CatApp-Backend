@@ -21,6 +21,7 @@ use App\Modules\Events\Support\EventActivity;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
+use App\Modules\Sourcing\Integration\InvitationLifecycle;
 use App\Shared\Http\Concurrency\VersionCheck;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -33,8 +34,8 @@ use Illuminate\Support\Facades\DB;
  * keys are written; nothing changed returns the event as is. Audit
  * `event.updated` (before/after, reason), internal activity "Event details
  * changed". Material keys (date, guest count, location, setting) append a
- * material revision to every active service request (partners invited in
- * M2 will be notified then). Decision 13: the app-only fields are editable.
+ * material revision to every active service request and notify the partners
+ * invited to it (M2 spec § 7.6). Decision 13: the app-only fields are editable.
  */
 final class UpdateEvent
 {
@@ -103,7 +104,9 @@ final class UpdateEvent
             $material = array_values(array_intersect(array_keys($changed), self::MATERIAL));
             if ($material !== []) {
                 foreach (ServiceRequest::query()->where('event_id', $e->id)->whereNull('cancelled_at')->get() as $sr) {
-                    ServiceRequests::appendRevision($sr, $sr->answers, $sr->notes, ChangedBy::staff($actor), 'Event details changed: '.implode(', ', array_keys($changed)), true);
+                    $why = 'Event details changed: '.implode(', ', array_keys($changed));
+                    $revision = ServiceRequests::appendRevision($sr, $sr->answers, $sr->notes, ChangedBy::staff($actor), $why, true);
+                    InvitationLifecycle::requirementsChanged($sr, $why, $revision->version, $actor);
                 }
             }
 

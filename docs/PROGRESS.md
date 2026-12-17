@@ -7,7 +7,7 @@ Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
 | **M0 — Foundations** | **Done (14 Dec 2026)**; Docker Compose not yet run (see below) |
 | **M1 — Catalogue & events** | **Done (15 Dec 2026)** |
 | Client integration (console + mobile app) | **Done (16 Dec 2026)** for M1 screens |
-| M2 — Sourcing & offers | Not started |
+| **M2 — Sourcing & offers** | **Done (17 Dec 2026)**, backend only; clients not yet connected |
 | M3 — Bookings & money | Not started |
 | M4 — Comms & notifications | Not started |
 | M5 — Insights & hardening | Not started |
@@ -121,9 +121,42 @@ Further choices:
 
 ### Not built yet (by design)
 
-- Quotations, proposals and eligibility endpoints come in M2. Bookings, payments, settlements and reviews come in M3. Until then, those arrays are empty and the money figures are 0.
+- Quotations, proposals, eligibility and partner availability: built in M2 (below). Bookings, payments, settlements and reviews come in M3. Until then, those arrays are empty and the money figures are 0.
 - Task endpoints, notification delivery (FCM/SMS/email) and conversations come in M4. Collaborators come later.
-- The partner availability endpoints (the table exists) come in M2.
+
+## M2 — Sourcing & offers
+
+### Verified on 17 Dec 2026 (Windows, native PHP 8.4.28, PostgreSQL 16.16)
+
+- `php vendor/bin/pest`: **572 passed** (9,418 assertions), including `tests/Feature/Proposals/EndToEndTest.php`: enquiry → staff verify → eligibility → invitations → partner draft + submit → staff approve with pricing → proposal → approve → publish → app lists and accepts → console shows the decision and the app shows `booking_confirmation_pending`.
+- PHPStan level 8: no errors. Pint: clean. `openapi.yaml` 0.3.0-m2: 171 operations, Redocly lint 0 errors (8 warnings, all pre-existing).
+- Dependencies: Guzzle 7.19.1 and Symfony 7.4.27 / 8.2.2 patch releases; `composer audit` reports no advisories. `ext-bcmath` is now required (money overflow fallback).
+
+### What M2 adds
+
+- **Shared**: `App\Shared\StateMachine` (transitions → 409) and `App\Shared\Money` (quotation and proposal calculators, commission resolution; integer paise, basis points, half-up rounding, golden tests from the console).
+- **Sourcing**: partner eligibility, invitations (send, withdraw, follow up, answer questions), overdue list, partner availability (staff + partner), invitation expiry every 5 minutes.
+- **Quotations**: partner workspace (overview, requests, drafts, submit, duplicate, withdraw), staff review (review, revision, approve, reject, negotiation notes, negotiated versions), pricing with maker-checker overrides, commission rules CRUD (5 starting rules seeded only into an empty table), daily expiry, superseding competing quotations on acceptance.
+- **Proposals**: create, draft, approval (maker-checker, auto-approval under the threshold), publish with an immutable customer snapshot, withdraw, revise, staff-recorded decisions, daily expiry and expiring reminders.
+- **App offers**: `GET /app/events/{id}/proposals`, `GET /app/proposals/{id}` (records `viewed`), `POST /app/proposals/{id}/decision` → `{proposal, decision}`. The app never receives partner payable, commission, margin or internal notes (contract test).
+- **Events integration**: workspace, lists and app event views show invitations, quotations, proposals and decisions; cancelling an event or service withdraws invitations and releases accepted lines. The console partner detail shows the partner's invitations, submitted quotations and stats.
+
+### Decisions made while building M2
+
+The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
+
+1. Acceptance records the decision and one `accepted_lines` row per accepted line, with the agreed figures. **No bookings or payments until M3**, which turns those rows into bookings.
+2. `If-Unmodified-Since-Version` is optional on partner quotation drafts and proposal drafts (checked when sent); required from M3.
+3. Settings live in `config('catapp.sourcing')` with env overrides; no settings table yet.
+4. The customer sees the partner's business name, never contact details; `taxIncluded` is not sent to the app.
+5. A proposal being revised after publishing shows its last published snapshot as `changes_requested` and refuses decisions with 409. Withdrawn proposals are hidden from the app.
+6. The partner's working quotation draft is hidden from staff. No automatic invitation deadline reminders in M2.
+7. Version history tables (`quotation_versions`, `quotation_reviews`, `proposal_versions`, `customer_decisions`, invitation follow-ups) are append-only by database trigger.
+
+### Not built yet
+
+- Console and mobile app are not yet connected to the M2 endpoints (the app still shows empty quotations).
+- Bookings, payments, invoices, settlements and refunds come in M3. Notification delivery for the outbox events M2 writes comes in M4.
 
 ## Opt-in: Super Admin without MFA (16 Dec 2026)
 

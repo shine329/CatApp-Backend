@@ -4,6 +4,9 @@ use App\Modules\Customers\CustomersServiceProvider;
 use App\Modules\Events\EventsServiceProvider;
 use App\Modules\Identity\IdentityServiceProvider;
 use App\Modules\Partners\PartnersServiceProvider;
+use App\Modules\Proposals\ProposalsServiceProvider;
+use App\Modules\Quotations\QuotationsServiceProvider;
+use App\Modules\Sourcing\SourcingServiceProvider;
 use App\Providers\AppServiceProvider;
 
 return [
@@ -12,4 +15,7 @@ return [
     IdentityServiceProvider::class,
     PartnersServiceProvider::class,
     EventsServiceProvider::class,
+    SourcingServiceProvider::class,
+    QuotationsServiceProvider::class,
+    ProposalsServiceProvider::class,
 ];

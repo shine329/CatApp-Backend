@@ -12,13 +12,16 @@ use App\Modules\Events\Support\CatalogNames;
 use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Http\AttachmentResource;
 use App\Modules\Files\Models\Attachment;
+use App\Modules\Quotations\Support\QuotationSummaries;
+use App\Modules\Sourcing\Support\InvitationViews;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Console `ServiceRequestView` (spec § 6.5): the service request with its
  * revisions and attachments, plus `status`, `categoryName`, the schema
- * version it was answered against, `invitations: []` and `quotationCount: 0`
- * until M2, and `version`.
+ * version it was answered against, `invitations` (`InvitationView[]`),
+ * `quotationCount` (quotations with a submitted version, M2 spec § 7.6) and
+ * `version`.
  */
 final class ServiceRequestPresenter
 {
@@ -57,6 +60,12 @@ final class ServiceRequestPresenter
             $schemas[$schema->schema_key.'@'.$schema->version] = $schema;
         }
 
+        $invitations = InvitationViews::forServiceRequests($ids);
+        $quotationCounts = [];
+        foreach (array_unique(array_map(fn (ServiceRequest $s): string => $s->event_id, $list)) as $eventId) {
+            $quotationCounts += QuotationSummaries::countsByServiceRequest($eventId);
+        }
+
         $out = [];
         foreach ($list as $sr) {
             $schema = $schemas[$sr->form_schema_key.'@'.$sr->schema_version] ?? null;
@@ -79,8 +88,8 @@ final class ServiceRequestPresenter
                 'status' => $sr->status_internal->value,
                 'categoryName' => $names[$sr->service_category_id] ?? $sr->service_category_id,
                 'schema' => $schema !== null ? (new FormSchemaResource($schema))->resolve() : null,
-                'invitations' => [],
-                'quotationCount' => 0,
+                'invitations' => $invitations[$sr->id] ?? [],
+                'quotationCount' => $quotationCounts[$sr->id] ?? 0,
                 'version' => $sr->version,
             ], fn ($v) => $v !== null);
         }

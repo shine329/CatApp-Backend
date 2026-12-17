@@ -156,12 +156,17 @@ final class EventList
         if ($state === null) {
             return;
         }
-        // M1 has no invitations or quotations: "none" matches every event, "approved" none.
+        // Mock `quotationState` on `quotationProgress`: none = no invitation (other than
+        // withdrawn by CatApp); approved = at least one approved quotation.
         match ($state) {
-            'none' => null,
+            'none' => $query->whereNotExists(fn (QueryBuilder $q) => $q->selectRaw('1')->from('quotation_requests')
+                ->whereColumn('quotation_requests.event_id', 'events.id')
+                ->where('quotation_requests.status', '!=', 'withdrawn_by_admin')),
             'collecting' => $query->whereExists(self::srWithStatus([ServiceRequestStatus::CollectingQuotations])),
             'in_review' => $query->whereExists(self::srWithStatus([ServiceRequestStatus::QuotationsUnderReview])),
-            'approved' => $query->whereRaw('1 = 0'),
+            'approved' => $query->whereExists(fn (QueryBuilder $q) => $q->selectRaw('1')->from('quotations')
+                ->whereColumn('quotations.event_id', 'events.id')
+                ->where('quotations.status', 'approved')),
             default => throw ValidationException::withMessages(['quotationState' => ['Use none, collecting, in_review or approved.']]),
         };
     }

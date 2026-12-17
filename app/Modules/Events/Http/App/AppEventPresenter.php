@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Modules\Events\Http\App;
 
 use App\Modules\Content\Domain\PublicImage;
+use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Models\ActivityEntry;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
 use App\Modules\Events\Support\EventAttachments;
 use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Models\Attachment;
+use App\Modules\Proposals\Integration\CustomerOffers;
 use stdClass;
 
 /**
@@ -101,8 +103,15 @@ final class AppEventPresenter
         };
     }
 
-    /** @return array<string, mixed> */
-    public static function serviceRequest(ServiceRequest $sr): array
+    /**
+     * `AppServiceRequest`. With a live acceptance (M2 spec § 7.6):
+     * `acceptedProposalId` and "Accepted in {title} – awaiting confirmation.";
+     * `acceptedQuotationId` is retired (always null), `bookingId` arrives in M3.
+     *
+     * @param  array{proposalId: string, title: string}|null  $accepted  the service request's unreleased acceptance
+     * @return array<string, mixed>
+     */
+    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null): array
     {
         return [
             'id' => $sr->id,
@@ -110,10 +119,10 @@ final class AppEventPresenter
             'serviceCategoryId' => $sr->service_category_id,
             'status' => $sr->status_customer,
             'answers' => JsonObject::out($sr->answers),
-            'statusMessage' => null,
+            'statusMessage' => $accepted !== null ? "Accepted in {$accepted['title']} – awaiting confirmation." : null,
             'preferredPartnerId' => $sr->preferred_partner_id,
             'acceptedQuotationId' => null,
-            'acceptedProposalId' => null,
+            'acceptedProposalId' => $accepted['proposalId'] ?? null,
             'bookingId' => null,
             'alternativePartnerRequested' => $sr->alternative_partner_requested,
             'createdAt' => $sr->created_at?->toIso8601ZuluString(),
@@ -131,12 +140,16 @@ final class AppEventPresenter
             return [];
         }
         $srs = $e->relationLoaded('serviceRequests') ? $e->serviceRequests : $e->serviceRequests()->get();
+        $accepted = CustomerOffers::acceptedByServiceRequest($e->id);
 
-        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr))->all());
+        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null))->all());
     }
 
     /**
-     * `EventSummary` list item.
+     * `EventSummary` list item. `availableQuotationCount` = packages of live,
+     * unexpired proposals the customer can respond to; with any, and a service
+     * showing `quotations_available`, `pendingActions` gains "Review {n}
+     * option(s)" (M2 spec § 7.6).
      *
      * @param  list<array{attachment: Attachment, addedByType: string, addedById: string|null, serviceCategoryId: string|null}>|null  $links
      * @return array<string, mixed>
@@ -150,11 +163,16 @@ final class AppEventPresenter
         if ($e->status_customer === 'clarification_required') {
             $pending[] = "Reply to CatApp's question";
         }
+        $serviceRequests = self::serviceRequests($e);
+        $options = $e->is_draft ? 0 : CustomerOffers::availableOptionCount($e->id, BusinessDate::today());
+        if ($options > 0 && array_filter($serviceRequests, fn (array $sr): bool => $sr['status'] === 'quotations_available') !== []) {
+            $pending[] = $options === 1 ? 'Review 1 option' : "Review {$options} options";
+        }
 
         return [
             'event' => self::event($e, $accountId, $links),
-            'serviceRequests' => self::serviceRequests($e),
-            'availableQuotationCount' => 0,
+            'serviceRequests' => $serviceRequests,
+            'availableQuotationCount' => $options,
             'pendingActions' => $pending,
             'unreadMessages' => 0,
         ];

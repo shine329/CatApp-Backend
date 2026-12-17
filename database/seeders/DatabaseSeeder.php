@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Database\Seeders;
 
+use App\Modules\Quotations\Database\Seeders\CommissionRuleSeeder;
 use Illuminate\Database\Seeder;
 
 /**
@@ -27,5 +28,8 @@ final class DatabaseSeeder extends Seeder
                 $this->call($class);
             }
         }
+
+        // Starting commission rules (M2 decision 3): inserted only while the table is empty.
+        $this->call(CommissionRuleSeeder::class);
     }
 }

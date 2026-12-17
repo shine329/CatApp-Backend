@@ -1,15 +1,24 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.2.0-m1
+  version: 0.3.0-m2
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
-    This contract covers **M0** (identity, OTP, devices, uploads, files, roles and permissions) and **M1** (catalogue,
-    content, customers, partners, staff users, events and service requests). Later milestones add their endpoints here.
+    This contract covers **M0** (identity, OTP, devices, uploads, files, roles and permissions), **M1** (catalogue,
+    content, customers, partners, staff users, events and service requests) and **M2** (sourcing and quotation
+    requests, partner quotations, staff review and pricing, commission rules, proposals and customer decisions).
+    Later milestones add their endpoints here.
 
     Conventions (design § 5.2):
     - JSON is camelCase both ways; enum values are snake_case codes.
+    - Money is integer paise; rates are basis points; business dates are IST (`YYYY-MM-DD`). Free-form JSON objects
+      stored as jsonb (answers, quotation and proposal content) come back with their keys in alphabetical order.
+    - M2 records outside the caller's scope answer 404, never 403; optional keys of M2 shapes are omitted when empty
+      unless the schema allows null.
+    - Background job `quotations:expire` (daily 00:10 IST): submitted / under_review / revision_requested / approved
+      quotations whose latest version's `validUntil` is before today become `expired` (not while part of a live
+      acceptance).
     - Envelope: `{ "data": … }`; paginated lists `{ "data": [], "meta": { currentPage, perPage, total, lastPage } }`.
     - Errors use Laravel's body `{ "message", "errors"? }` with 400, 401, 403, 404 (also "not visible"), 409, 410, 422, 428, 429, 503.
     - `Idempotency-Key` (8–255 visible ASCII characters) on create/submit endpoints. A successful response is stored
@@ -58,6 +67,16 @@ tags:
     description: Service requests in the console (M1)
   - name: App
     description: Customer-app endpoints under /app (M1)
+  - name: Sourcing
+    description: Quotation requests (invitations), partner eligibility, overdue requests and partner availability (M2)
+  - name: Quotations
+    description: Staff review of partner quotations, comparison, revisions, negotiation and customer pricing (M2)
+  - name: Commission rules
+    description: Default, service-category and partner commission rules (M2)
+  - name: Proposals
+    description: Proposal builder, approval, publishing and customer decisions recorded by staff (M2)
+  - name: App offers
+    description: Published proposals and customer decisions in the customer app (M2)
 paths:
   /auth/login:
     post:
@@ -371,7 +390,10 @@ paths:
     get:
       tags: [Files]
       operationId: partnerFile
-      summary: Download (302 to a 5-minute signed URL); own files only
+      summary: Download (302 to a 5-minute signed URL)
+      description: |
+        Own files, plus (M2) service-request attachments with visibility `customer`, `partner` or `shared` of
+        service requests the partner is invited to (invitation not withdrawn or expired).
       security: [{ consoleSession: [] }]
       parameters: [{ $ref: '#/components/parameters/FileId' }]
       responses:
@@ -2169,6 +2191,9 @@ paths:
         `dateFrom`/`dateTo` need a date and are inclusive; `createdFrom`/`createdTo` compare the IST date of
         `createdAt`. `search` matches reference, name, customer name, location and category name.
         Default sort `lastActivityAt desc`; an unknown sort key is 422.
+        `quotationState` (M2): `none` = no invitation other than ones withdrawn by CatApp; `collecting` = a service
+        request is collecting quotations; `in_review` = a service request has quotations under review; `approved` =
+        at least one approved quotation. Any other value is 422.
       security: [{ consoleSession: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [requests, all, mine] } }
@@ -2551,7 +2576,10 @@ paths:
       tags: [Service requests]
       operationId: listServiceRequests
       summary: List service requests of visible, submitted events (events.view.all, events.view.assigned)
-      description: Default sort `eventDate asc`, events without a date last. `overdueInvitations` matches nothing until M2.
+      description: |
+        Default sort `eventDate asc`, events without a date last. `overdueInvitations=true` keeps service requests with
+        open invitations (sent, viewed, accepted, clarification requested) past their deadline; sorting by
+        `overdueInvitations` orders by that count.
       security: [{ consoleSession: [] }]
       parameters:
         - { name: 'status[]', in: query, schema: { type: array, items: { $ref: '#/components/schemas/ServiceRequestStatus' } }, style: form, explode: true }
@@ -2940,6 +2968,1364 @@ paths:
             schema: { $ref: '#/components/schemas/ReasonBody' }
       responses:
         '204': { description: 'Cancelled' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ==================================================================== M2: sourcing — invitations, eligibility, overdue list, partner availability (M2 spec § 4.2, § 4.3, § 7.6)
+  /admin/service-requests/{id}/eligible-partners:
+    get:
+      tags: [Sourcing]
+      operationId: eligiblePartners
+      summary: Partners offering the service, with eligibility (quotations.request + access)
+      description: |
+        Every partner offering the service (any status), evaluated for the event's city and date. Sorted eligible
+        first, then rating descending (no rating = 0). Unknown → 404 "Service request not found."; invisible
+        event → 404 "Event not found.".
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Eligibility of each candidate
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/EligibilityView' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/service-requests/{id}/invitations:
+    post:
+      tags: [Sourcing]
+      operationId: sendQuotationRequests
+      summary: Send quotation requests to partners (quotations.request + access; Idempotency-Key required)
+      description: |
+        Checks in order: 404 service request / event; 409 "This service was cancelled."; 409 "Verify the requirements
+        with the customer before requesting quotations."; 409 "Closed or cancelled events cannot be changed.";
+        422 "Select at least one partner." (`errors.partnerIds`); 422 "The quotation deadline must be in the future."
+        (`errors.deadline ["In the past"]`); 422 unknown partner ids (`errors.partnerIds`).
+        Per partner (input order): not verified / account not active / service not offered → skipped
+        "{businessName}: {reasons}"; already invited → skipped "{businessName}: already invited"; otherwise a `sent`
+        invitation (matchedBy `auto_eligibility`, or `manual` when other eligibility rules fail), a notification to the
+        partner's users, internal activity and audit `partner.invited`. Sets the service request's quotation deadline.
+        A replay with the same key returns the stored result.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partnerIds, deadline]
+              properties:
+                partnerIds: { type: array, items: { type: string }, minItems: 1, maxItems: 100 }
+                deadline: { type: string, format: date-time, description: Instant in the future }
+      responses:
+        '200':
+          description: How many were sent and why the others were skipped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/SendQuotationRequestsResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/invitations/{id}/withdraw:
+    post:
+      tags: [Sourcing]
+      operationId: withdrawInvitation
+      summary: Withdraw a quotation request (quotations.request + access)
+      description: |
+        Unknown or invisible → 404 "Quotation request not found."; blank reason → 422 "A reason is required.";
+        not allowed from the current status (declined, withdrawn, expired) → 409
+        `This quotation request cannot move from "{from}" to "withdrawn by admin".` Allowed from `quoted`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Withdrawn }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/invitations/{id}/follow-up:
+    post:
+      tags: [Sourcing]
+      operationId: followUpInvitation
+      summary: Remind the partner about a quotation request (quotations.request + access)
+      description: |
+        Appends a follow-up and notifies the partner (body = note, or "CatApp is waiting for your quotation.").
+        Declined, withdrawn, expired or quoted → 409 "This request is closed.".
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: [string, 'null'], maxLength: 2000 }
+      responses:
+        '204': { description: Followed up }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/invitations/{id}/answer:
+    post:
+      tags: [Sourcing]
+      operationId: answerPartnerQuestion
+      summary: Answer the partner's open question (quotations.request + access)
+      description: |
+        No open question → 409 "There is no open question from this partner."; blank → 422 "Type your answer.".
+        The invitation goes back to `viewed`; the partner is notified; the `partner-question` task completes.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer: { type: string, maxLength: 2000 }
+      responses:
+        '204': { description: Answered }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotation-requests/overdue:
+    get:
+      tags: [Sourcing]
+      operationId: overdueInvitations
+      summary: Open quotation requests past their deadline (quotations.request, quotations.review, events.view.all, events.view.assigned)
+      description: |
+        Invitations sent / viewed / accepted / clarification requested whose deadline has passed, on visible events
+        that are not cancelled. Search over partner name, event reference, event name and service name.
+        Default sort `deadline asc`.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [deadline, sentAt, status, partnerName, eventReference, eventName, serviceName] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Page of overdue invitations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/OverdueInvitationRow' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/partners/{id}/availability:
+    get:
+      tags: [Sourcing]
+      operationId: partnerAvailability
+      summary: A partner's calendar marks in a date range (partners.view, events.view.all, events.view.assigned)
+      description: "`from` and `to` required (yyyy-MM-dd), `from ≤ to`, at most 400 days. Unknown partner → 404 \"Partner not found.\"."
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Marks ordered by date
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/PartnerAvailabilityEntry' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/availability:
+    get:
+      tags: [Partner workspace]
+      operationId: ownAvailability
+      summary: The signed-in partner's calendar (partner.portal)
+      description: "Same range rules as the staff endpoint. `bookings` is empty until M3."
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Marks, bookings and daily capacity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/PartnerCalendar' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/availability/{date}:
+    put:
+      tags: [Partner workspace]
+      operationId: setOwnAvailability
+      summary: Set or clear the partner's mark for a date (partner.portal)
+      description: |
+        Replaces the mark for the date; `available` removes it. Date before today (IST) → 422 "Choose today or a later
+        date."; `capacity` must be a whole number 0–50 (422); blocking a date with bookings → 409 and a capacity below
+        the day's bookings → 422 "Capacity cannot be lower than your {n} booking(s) that day." (bookings arrive in M3).
+        Audit `partner.availability_changed`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: date, in: path, required: true, schema: { type: string, format: date } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [available, blocked, partial, capacity] }
+                note: { type: [string, 'null'], maxLength: 500 }
+                capacity: { type: [integer, 'null'], minimum: 0, maximum: 50, description: Required for `capacity` }
+      responses:
+        '204': { description: Saved }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ==================================================================== M2: quotations — partner workspace, staff review, pricing, commission rules (M2 spec § 4.3, § 4.4, § 7.5)
+  # ------------------------------------------------------------------ partner workspace
+  /partner/overview:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerOverview
+      summary: Dashboard of the signed-in partner (partner.portal)
+      description: "Counts of requests and quotations. `upcomingBookings`, `unreadMessages`, `outstandingSettlement` and `upcoming` stay empty until M3/M4."
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: Overview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/PartnerOverview' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /partner/requests:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerRequests
+      summary: Quotation requests sent to the signed-in partner, newest first (at most 200)
+      security: [{ consoleSession: [] }]
+      parameters:
+        - name: filter
+          in: query
+          description: "`new` = sent and not viewed; `open` = sent, viewed, accepted or clarification requested; anything else = all."
+          schema: { type: string, enum: [new, open, all] }
+      responses:
+        '200':
+          description: Requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { type: array, items: { $ref: '#/components/schemas/PartnerRequestView' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /partner/requests/{id}:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerRequest
+      summary: One request (marks it viewed and the requirements seen)
+      description: |
+        A `sent` invitation becomes `viewed` (internal activity "{businessName} viewed the request", once).
+        `requirementsChanged` reports a newer requirement version than the partner had seen, then the latest version
+        is recorded as seen. Another partner's request → 404 "Request not found.". Customer name, phone, venue and
+        budget are never shown; `approximateLocation` is the last part of the event location.
+      security: [{ consoleSession: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/PartnerRequestView' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /partner/requests/{id}/respond:
+    post:
+      tags: [Partner workspace]
+      operationId: respondToRequest
+      summary: Accept, decline or ask a question about a request
+      description: |
+        The status change is checked first (409 TransitionError). Decline needs `reason` (422 "Tell CatApp why you are
+        declining.", `errors.reason ["Required"]`); clarify needs `question` (422 "Type your question.",
+        `errors.question ["Required"]`). Clarify opens a high-priority task `partner-question:{id}` for the event's
+        executive. Every response notifies the reviewers (`partner_response`), writes internal activity and audit
+        `invitation.responded`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [accept, decline, clarify] }
+                reason: { type: string, maxLength: 1000 }
+                question: { type: string, maxLength: 2000 }
+      responses:
+        '204': { description: Recorded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/requests/{id}/quotations:
+    post:
+      tags: [Partner workspace]
+      operationId: createQuotationDraft
+      summary: Create (201) or update (200) the main quotation draft of a request
+      description: |
+        One main quotation per request: when it exists, its draft is saved instead (200). A new quotation gets a
+        `QUO-` reference and status `draft`; a `sent`/`viewed` invitation becomes `accepted`. Only the draft's shape is
+        checked (422 with field keys); submission rules run on submit. Closed request (declined, withdrawn, expired)
+        → 409 "This request is closed.". No audit for drafts. Idempotency-Key optional.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/QuotationContent' } } }
+      responses:
+        '200': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '201': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/quotations:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerQuotations
+      summary: The signed-in partner's quotations, most recently updated first
+      security: [{ consoleSession: [] }]
+      parameters:
+        - name: filter
+          in: query
+          description: "draft; review = submitted, under_review; revision = revision_requested; approved; closed = rejected, withdrawn, superseded, expired."
+          schema: { type: string, enum: [draft, review, revision, approved, closed] }
+      responses:
+        '200':
+          description: Quotations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { type: array, items: { $ref: '#/components/schemas/PartnerQuotationView' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /partner/quotations/{id}:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerQuotation
+      summary: One quotation with its request (another partner's → 404 "Quotation not found.")
+      security: [{ consoleSession: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /partner/quotations/{id}/draft:
+    put:
+      tags: [Partner workspace]
+      operationId: saveQuotationDraft
+      summary: Save the working draft
+      description: |
+        Shape-only validation as on create. 409 "This request is closed."; 409 "This quotation is {status} and can no
+        longer be edited." (rejected, withdrawn, superseded, expired). `If-Unmodified-Since-Version` optional.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/QuotationContent' } } }
+      responses:
+        '200': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StaleVersion' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/quotations/{id}/submit:
+    post:
+      tags: [Partner workspace]
+      operationId: submitQuotation
+      summary: Submit the draft as a new version (Idempotency-Key required)
+      description: |
+        Order: 409 request closed / quotation closed / "This quotation is part of a booking. Contact CatApp to change a
+        confirmed booking." / "Nothing to submit — save your quotation first."; 422 submission rules — message is the
+        rule messages joined by spaces, `errors.quotation` lists them (e.g. "Package name is required.", "Validity date
+        must be today or later.", "Confirm your availability for the event date."); a revision (any earlier version)
+        needs `reason` (422 "Describe what changed in this revision."). Appends a `partner_submission` /
+        `partner_revision` version; status `submitted` (an `under_review` quotation stays under review). Resubmitting
+        an approved quotation clears the approval and replaces its pricing. Invitation → `quoted`; review log,
+        activity, audit `quotation.submitted`, notification `quotation_submitted` to the reviewers; task
+        `review-quote:{id}`; completes `revision:{id}` and, once no invited partner is pending,
+        `followup-partners:{serviceRequestId}`. The draft is kept.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { reason: { type: string, maxLength: 1000 } }
+      responses:
+        '200': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/quotations/{id}/duplicate:
+    post:
+      tags: [Partner workspace]
+      operationId: duplicateQuotation
+      summary: Start an alternative quotation from this one's draft or latest version
+      description: |
+        New draft with `alternativeOf` = the main quotation, package name "{name} — alternative". 409 when the request
+        is closed or there is nothing to copy ("Nothing to duplicate."). Idempotency-Key optional.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '201': { description: Quotation with its request, content: { application/json: { schema: { $ref: '#/components/schemas/PartnerQuotationEnvelope' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /partner/quotations/{id}/withdraw:
+    post:
+      tags: [Partner workspace]
+      operationId: withdrawQuotation
+      summary: Withdraw a quotation (reason required)
+      description: |
+        409 TransitionError; 409 part of a booking; 422 "A reason is required.". Completes `review-quote:` and
+        `revision:` tasks ("Withdrawn by partner"), notifies the reviewers, audit `quotation.withdrawn`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 1000 } }
+      responses:
+        '204': { description: Withdrawn }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ------------------------------------------------------------------ staff review
+  /admin/quotations:
+    get:
+      tags: [Quotations]
+      operationId: listQuotations
+      summary: Submitted quotations on events the caller can see (quotations.review, events.view.all or events.view.assigned)
+      description: "Drafts are never listed. Default sort `-submittedAt` (never-submitted last)."
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: perPage, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: search, in: query, description: 'Reference, partner, package name, event reference or name, service name', schema: { type: string } }
+        - { name: status, in: query, description: Comma-separated or repeated, schema: { type: array, items: { $ref: '#/components/schemas/QuotationStatus' } }, style: form, explode: false }
+        - { name: eventId, in: query, schema: { type: string } }
+        - { name: partnerId, in: query, schema: { type: string } }
+        - { name: serviceCategoryId, in: query, schema: { type: string } }
+        - { name: mine, in: query, description: Only events assigned to the caller, schema: { type: boolean } }
+        - name: sort
+          in: query
+          description: "Prefix `-` for descending."
+          schema: { type: string, enum: [reference, status, submittedAt, updatedAt, eventReference, eventName, eventDate, partnerName, -reference, -status, -submittedAt, -updatedAt, -eventReference, -eventName, -eventDate, -partnerName] }
+      responses:
+        '200':
+          description: Page of quotations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/QuotationRow' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}:
+    get:
+      tags: [Quotations]
+      operationId: getQuotation
+      summary: Quotation detail (any staff with access to the event)
+      description: |
+        Drafts (no submitted version) and invisible events → 404 "Quotation not found.". Without
+        internal.finance.view, pricing `partnerPayable`, `commission`, `platformRevenue` and `suggestedCommission` are 0
+        and `commissionSource` is empty.
+      security: [{ consoleSession: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/QuotationDetail' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/service-requests/{id}/comparison:
+    get:
+      tags: [Quotations]
+      operationId: compareQuotations
+      summary: Side-by-side comparison of a service's submitted quotations (quotations.review)
+      description: "Columns for quotations in submitted, under_review, revision_requested and approved. `partnerPayable` only with internal.finance.view; `customerPrice` only when an active price exists."
+      security: [{ consoleSession: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Comparison
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/QuotationComparison' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/quotations/{id}/review:
+    post:
+      tags: [Quotations]
+      operationId: startQuotationReview
+      summary: Mark a submitted quotation under review (quotations.review; no-op when already under review)
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '204': { description: Under review }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/quotations/{id}/request-revision:
+    post:
+      tags: [Quotations]
+      operationId: requestQuotationRevision
+      summary: Ask the partner to revise (quotations.review)
+      description: |
+        422 "Tell the partner what to change." (`errors.message`); a line comment naming an item not in the latest
+        version → 422 "A line comment refers to a line that is not in the latest version." (`errors.lineComments` = the
+        unknown ids); comments over 1,000 characters → 422 "Line comments are limited to 1,000 characters.". Blank
+        comments are dropped. Completes `review-quote:`, opens `revision:{id}`, notifies the partner
+        (`revision_requested`), audit `quotation.revision_requested`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, maxLength: 2000 }
+                lineComments:
+                  type: array
+                  items: { $ref: '#/components/schemas/QuotationLineComment' }
+      responses:
+        '204': { description: Revision requested }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/approve:
+    post:
+      tags: [Quotations]
+      operationId: approveQuotation
+      summary: Approve the latest version for proposals and set the standard price (quotations.approve)
+      description: |
+        Order: 422 `errors.version` (not an integer); 404 "Version {n} not found."; 409 "Only the latest version can be
+        approved."; 409 TransitionError (an approved quotation may be re-approved); 409 "Record the partner’s agreement
+        to the negotiated version before approving it."; 409 "This quotation has expired."; 409 "The service was
+        cancelled.". Writes an active pricing decision (commission: partner agreement → partner rule → category rule
+        → default), replacing the previous one; completes `review-quote:`; opens `create-proposal:{eventId}` when the
+        event has no open proposal; notifies the partner and the executive (`quotation_approved`); audit
+        `quotation.approved`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Approved }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/reject:
+    post:
+      tags: [Quotations]
+      operationId: rejectQuotation
+      summary: Reject a quotation (quotations.review; reason required)
+      description: "422 \"A reason is required.\"; 409 TransitionError or part of a booking. Notifies the partner \"Quotation not selected: {reference}\"."
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string, maxLength: 1000 } }
+      responses:
+        '204': { description: Rejected }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/negotiation-notes:
+    post:
+      tags: [Quotations]
+      operationId: addNegotiationNote
+      summary: Append an internal negotiation note (quotations.review; blank notes are ignored)
+      description: "Stored as \"[YYYY-MM-DD HH:mm · name] note\" lines (UTC). Review log `negotiation_note`, audit `quotation.negotiation_note_added`."
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { note: { type: string, maxLength: 2000 } }
+      responses:
+        '204': { description: Noted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/quotations/{id}/negotiated-versions:
+    post:
+      tags: [Quotations]
+      operationId: recordNegotiatedVersion
+      summary: Record a staff-entered negotiated version (quotations.review; Idempotency-Key optional)
+      description: |
+        422 "Record what was negotiated." (`errors.reason`); content shape errors under `content.*`; submission rules
+        → 422 with `errors.content`; 409 for closed quotations ("A {status} quotation cannot be negotiated.") or part
+        of a booking. Appends a `negotiated` version, clears an approval and replaces its pricing, status
+        `under_review`, notifies the partner, audit `quotation.negotiated_version`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content, reason]
+              properties:
+                content: { $ref: '#/components/schemas/QuotationContent' }
+                reason: { type: string, maxLength: 1000 }
+                partnerAgreed: { type: [boolean, 'null'] }
+      responses:
+        '204': { description: Recorded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/pricing:
+    post:
+      tags: [Quotations]
+      operationId: setCustomerPrice
+      summary: Set the customer price of an approved quotation (quotations.review)
+      description: |
+        409 "Approve the quotation before setting the customer price."; 422 "Enter a valid customer price."
+        (`errors.customerPrice ["Invalid"]`); a price other than the standard one needs `reason` (422 "Explain why the
+        price differs from the standard commission."); below the partner payable without pricing.override → 403 "A
+        customer price below the partner payable amount needs a pricing approver.". The standard price, or any price
+        set by a pricing.override holder, becomes active at once and replaces the previous one
+        (`pendingApproval: false`). An override (price other than standard, at or above the payable) by someone
+        without pricing.override is stored `pending_approval` for a second person (`pendingApproval: true`; 409 "A
+        price override is already waiting for approval." if one is pending), with task `override:{pricingId}` for the
+        first other pricing.override holder and a notification to all of them. Audit `pricing.customer_price_set` /
+        `pricing.override_requested`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerPrice]
+              properties:
+                customerPrice: { type: integer, minimum: 1 }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Price recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [pendingApproval]
+                    properties: { pendingApproval: { type: boolean } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/pricing/{pricingId}/decision:
+    post:
+      tags: [Quotations]
+      operationId: decidePriceOverride
+      summary: Approve or reject a pending price override (pricing.override; never your own)
+      description: |
+        422 `errors.approve` (not a boolean); 409 "There is no pending override with this id."; 403 "You cannot
+        approve your own override." (super admins included; the database also refuses checker = maker). Approve
+        replaces the active price; completes `override:{pricingId}`; audit `pricing.override_approved` / `_rejected`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: pricingId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Decided }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ------------------------------------------------------------------ commission rules
+  /admin/commission-rules:
+    get:
+      tags: [Commission rules]
+      operationId: listCommissionRules
+      summary: All commission rules, default first, then category, then partner (internal.finance.view or commissions.manage)
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: Rules
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { type: array, items: { $ref: '#/components/schemas/CommissionRule' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Commission rules]
+      operationId: createCommissionRule
+      summary: Create a commission rule (commissions.manage; Idempotency-Key optional)
+      description: |
+        422 "Rate must be between 0% and 50%." (`errors.rateBp`); "Enter the fixed fee." (`errors.fixedFee`);
+        "Choose the service category." / "Unknown service category." (`errors.serviceCategoryId`); "Choose the
+        partner." / unknown partner (`errors.partnerId`); `errors.effectiveFrom` (YYYY-MM-DD). Keys that do not apply to
+        the scope or model are dropped. Audit `commission.rule_created`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CommissionRuleInput' } } }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/CommissionRule' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/commission-rules/{id}:
+    put:
+      tags: [Commission rules]
+      operationId: updateCommissionRule
+      summary: Replace a commission rule (commissions.manage)
+      description: "Same validation as create; 404 \"Commission rule not found.\"; `If-Unmodified-Since-Version` optional. Audit `commission.rule_changed` with before/after."
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CommissionRuleInput' } } }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/CommissionRule' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StaleVersion' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ==================================================================== M2: proposals, customer decisions and app offers (M2 spec § 4.5–4.7, § 6)
+  /admin/proposals:
+    get:
+      tags: [Proposals]
+      operationId: listProposals
+      summary: Proposals of visible events (proposals.create, proposals.approve, proposals.publish or events.view.all)
+      description: |
+        Rows follow the event's visibility (`canSeeEvent`). Search over reference, event name and customer name.
+        Default sort `updatedAt` descending. Summary figures come from the published version, else the draft.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string }, description: Comma-separated ProposalStatus values }
+        - { name: eventId, in: query, schema: { type: string } }
+        - { name: mine, in: query, schema: { type: boolean }, description: Events assigned to the caller }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [updatedAt, reference, status, eventName] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: One page of proposal summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/ProposalSummary' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}:
+    get:
+      tags: [Proposals]
+      operationId: getProposal
+      summary: Proposal detail (any staff + event access)
+      description: |
+        Not found or event not visible → 404 "Proposal not found.". Without `internal.finance.view`, every line's
+        `partnerPayable` (draft, versions, options) is 0. `validationErrors` only in draft, pending_approval, approved.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The proposal with event, builder options, decisions and permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ProposalDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/events/{eventId}/proposal-options:
+    get:
+      tags: [Proposals]
+      operationId: proposalBuilderOptions
+      summary: Approved quotations per live service request, for the proposal builder (any staff + access)
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: eventId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Builder options
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/BuilderQuotationOption' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/events/{eventId}/proposals:
+    post:
+      tags: [Proposals]
+      operationId: createProposal
+      summary: Create a draft proposal (proposals.create + access; Idempotency-Key optional)
+      description: |
+        409 "The event is cancelled."; 409 "Closed or cancelled events cannot be changed." (closed or draft event).
+        The draft carries the default texts and settings; when any service has approved quotations, an "Essential"
+        package holds the lowest-priced option per service, priced from the active pricing decisions. Completes
+        the `create-proposal:{eventId}` task.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: eventId, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '201':
+          description: The new proposal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Proposal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/proposals/{id}/draft:
+    put:
+      tags: [Proposals]
+      operationId: saveProposalDraft
+      summary: Save the draft (proposals.create + access; version header optional)
+      description: |
+        409 "Only drafts can be edited. Use “Revise” to start a new version.". Shape errors → 422 with keys relative
+        to the draft (`packages.0.lines.1.title`). 422 "{package}: the same service is included twice.",
+        "A selected quotation does not belong to this event.", "Version {v} of {ref} does not exist.", unlinked
+        optional extras (`errors.optional`). The server overwrites each line's `partnerPayable`, `customerAmount`
+        (when the active pricing is for the line's version), `taxIncluded`, `partnerId`, `serviceCategoryId` and
+        `serviceRequestId` from its own records; `version` and `createdBy*` are kept.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [draft]
+              properties:
+                draft: { $ref: '#/components/schemas/ProposalVersion' }
+      responses:
+        '200':
+          description: The saved proposal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Proposal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/StaleVersion' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/internal-notes:
+    put:
+      tags: [Proposals]
+      operationId: saveProposalInternalNotes
+      summary: Internal notes, never shown to the customer (proposals.create + access)
+      description: Trimmed; over 10,000 characters → 422 "Internal notes are limited to 10,000 characters." (`errors.notes ["Too long"]`).
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string }
+      responses:
+        '204': { description: Saved (or unchanged) }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/submit-for-approval:
+    post:
+      tags: [Proposals]
+      operationId: submitProposalForApproval
+      summary: Submit for approval (proposals.create + access; Idempotency-Key optional)
+      description: |
+        Full validation errors → 422 (message joined, `errors.proposal`). Below the approval threshold the proposal
+        is approved automatically (`approval.decision` "approved", `decidedById` null, note "Below approval threshold —
+        approved automatically."); above it the status becomes `pending_approval`, `proposals.approve` holders are
+        notified and an `approve-proposal` task is opened. 409 when the status cannot move.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '204': { description: Approved automatically or waiting for approval }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/approval:
+    post:
+      tags: [Proposals]
+      operationId: decideProposalApproval
+      summary: Approve or return a proposal (proposals.approve + access)
+      description: |
+        409 "This proposal is not waiting for approval."; 403 "Proposals must be approved by someone other than the
+        requester." (no exception, super admins included; a database check enforces it too); returning without a
+        note → 422 "Explain what needs to change.".
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '204': { description: Decided }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/publish:
+    post:
+      tags: [Proposals]
+      operationId: publishProposal
+      summary: Publish to the customer (proposals.publish + access; Idempotency-Key required)
+      description: |
+        Only from `approved` (409 otherwise); 409 "The event is cancelled." for a cancelled or closed event; full
+        validation → 422. Writes an immutable published version with its customer snapshot; other live proposals
+        of the event sharing a service become `superseded`. Customer-visible activity, customer notification
+        (`quotationPublished`, or `quotationRevised` from v2), `followup-proposal` task. A replay returns the stored
+        response.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: The published proposal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Proposal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/withdraw:
+    post:
+      tags: [Proposals]
+      operationId: withdrawProposal
+      summary: Withdraw a proposal (proposals.publish + access)
+      description: |
+        422 "A reason is required."; 409 when the status cannot move. The proposal disappears from the app; the
+        activity entry is internal; a customer who had it gets a `supportUpdate` notification.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonBody' }
+      responses:
+        '204': { description: Withdrawn }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/proposals/{id}/revise:
+    post:
+      tags: [Proposals]
+      operationId: reviseProposal
+      summary: Start the next version from the published one (proposals.create + access; Idempotency-Key optional)
+      description: |
+        Allowed from published, viewed, clarification_requested, modification_requested, declined, expired; else
+        409 "A {status} proposal cannot be revised.". The published version stays unchanged; approval is cleared.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: The proposal with its new draft
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Proposal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/proposals/{id}/customer-view:
+    get:
+      tags: [Proposals]
+      operationId: proposalCustomerView
+      summary: Staff preview of what the customer sees (any staff + access)
+      description: |
+        `version` → that published version (404 "Version not found."); otherwise the published version unless the
+        proposal is being prepared (draft, pending_approval, approved), else the draft. Console shape: every line's
+        `partnerPayable` is 0.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: The preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ProposalCustomerView' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/proposals/{id}/decisions:
+    post:
+      tags: [Proposals]
+      operationId: recordProposalDecision
+      summary: Record the customer's decision taken by phone, WhatsApp, email or in person (proposals.publish or bookings.confirm + access; Idempotency-Key required)
+      description: |
+        `channel` must be `recorded_by_staff` (422 "Decisions from the app are recorded by the app."); `simulated: true`
+        → 422 "Simulation is not available."; unknown `channelDetail` → 422 "Choose how the customer told you."
+        (`errors.channelDetail ["Invalid"]`). A live proposal past its validity is expired first (committed), then
+        409. 409 "This proposal has not been published."; 409 "The proposal is {status} and cannot take this
+        decision."; 409 "The event is cancelled.". Clarification / modification need a `message` (422 "Record what
+        the customer asked."). Acceptance: 422 "Choose the package the customer accepted.", "Choose the package you
+        already accepted.", "Select at least one service.", "This proposal must be accepted as a whole package.",
+        "An optional extra does not belong to an accepted service in this package." (`errors.optionalIds`); 409
+        "{title}: this service is already accepted.", "{title}: the partner quotation is no longer available.",
+        "{title}: the service was cancelled.". Acceptance records the decision and one accepted line per service
+        (bookings arrive in M3, so `bookingIds` is empty), supersedes competing quotations and opens a
+        `confirm-booking` task per line. The actor is recorded as "{customer} via {staff}".
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DecisionInput' }
+      responses:
+        '200':
+          description: The recorded decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [bookingIds, decisionId, acceptedLineIds]
+                    properties:
+                      bookingIds: { type: array, items: { type: string }, maxItems: 0, description: Empty until M3 }
+                      decisionId: { type: string }
+                      acceptedLineIds: { type: array, items: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /app/events/{id}/proposals:
+    get:
+      tags: [App offers]
+      operationId: appEventProposals
+      summary: The customer's proposals for an event (owner only)
+      description: |
+        Proposals with a published version, not withdrawn, newest publication first. Event not visible → 404
+        "Event not found.". Each item is the stored customer snapshot plus live fields.
+      security: [{ customerToken: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Proposals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/AppProposal' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/proposals/{id}:
+    get:
+      tags: [App offers]
+      operationId: appProposal
+      summary: One proposal (owner only); the first open records a `viewed` decision
+      description: |
+        Never published, withdrawn or another customer's → 404 "Proposal not found.". An overdue live proposal is
+        expired on read. While the status is `published` the open records one `viewed` decision (no activity entry).
+      security: [{ customerToken: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The proposal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AppProposal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/proposals/{id}/decision:
+    post:
+      tags: [App offers]
+      operationId: appProposalDecision
+      summary: Accept, partly accept, decline or ask for changes (owner only; Idempotency-Key required)
+      description: |
+        `partial` needs `lineIds` (422 "Choose at least one service."); accept kinds need `packageId` (422 "Choose a
+        package."); the server decides accepted vs partially accepted from the lines. `clarify` / `modify` need a
+        message (422 "Tell us what you would like changed."). 409 "This proposal has expired. Ask CatApp to refresh
+        it." (the expiry is committed); 409 "This proposal is being updated. We will let you know when the new
+        version is ready."; 409 "This proposal can no longer be accepted." / "… declined." / "… changed."; 422 "This
+        proposal must be accepted as a whole."; 409 "You have already chosen an option for {service}."; 422 "An
+        optional extra does not belong to an accepted service in this package." (`errors.optionalIds`). Validation
+        messages are the first error. No bookings until M3.
+      security: [{ customerToken: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppDecisionInput' }
+      responses:
+        '200':
+          description: The proposal after the decision, and the decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [proposal, decision]
+                    properties:
+                      proposal: { $ref: '#/components/schemas/AppProposal' }
+                      decision: { $ref: '#/components/schemas/AppDecision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -3623,7 +5009,7 @@ components:
         capacity: { type: [integer, 'null'] }
     PartnerDetail:
       type: object
-      description: 'invitations, quotations, bookings, reviews, settlements and tickets are empty until M2–M4; stats are zeros / null.'
+      description: 'Invitations, quotations and stats come from M2; bookings, reviews and settlements are empty until M3, tickets until M4. stats.bookings and stats.cancelled are 0 and stats.conversion null until M3.'
       required: [partner, stats, invitations, quotations, bookings, reviews, availability, settlements, tickets, activity, users]
       properties:
         partner: { $ref: '#/components/schemas/ServicePartner' }
@@ -3638,8 +5024,18 @@ components:
             completed: { type: integer }
             cancelled: { type: integer }
             conversion: { type: [number, 'null'] }
-        invitations: { type: array, items: { type: object } }
-        quotations: { type: array, items: { type: object } }
+        invitations:
+          type: array
+          description: The partner's invitations, newest first, each with its event's name and date
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/InvitationView' }
+              - type: object
+                required: [eventName]
+                properties:
+                  eventName: { type: string }
+                  eventDate: { type: string, format: date }
+        quotations: { type: array, items: { $ref: '#/components/schemas/QuotationSummary' }, description: 'Quotations with a submitted version, newest first (drafts stay hidden)' }
         bookings: { type: array, items: { type: object } }
         reviews: { type: array, items: { type: object } }
         availability: { type: array, items: { $ref: '#/components/schemas/PartnerAvailabilityEntry' } }
@@ -4127,6 +5523,7 @@ components:
         executive: { $ref: '#/components/schemas/UserRef' }
         quotationProgress:
           type: object
+          description: 'requested = invitations not withdrawn by CatApp; received = quotations with a submitted version; approved = approved quotations'
           required: [requested, received, approved]
           properties:
             requested: { type: integer }
@@ -4175,8 +5572,8 @@ components:
         status: { $ref: '#/components/schemas/ServiceRequestStatus' }
         categoryName: { type: string }
         schema: { $ref: '#/components/schemas/DynamicFormSchema' }
-        invitations: { type: array, items: { type: object }, description: Empty until M2 }
-        quotationCount: { type: integer }
+        invitations: { type: array, items: { $ref: '#/components/schemas/InvitationView' }, description: Oldest first }
+        quotationCount: { type: integer, description: Quotations with at least one submitted version }
         bookingId: { type: string }
         version: { type: integer }
     ServiceRequestRow:
@@ -4189,7 +5586,7 @@ components:
             eventName: { type: string }
             eventDate: { type: string, format: date }
             executive: { $ref: '#/components/schemas/UserRef' }
-            overdueInvitations: { type: integer }
+            overdueInvitations: { type: integer, description: Open invitations past their deadline }
     ActivityEntry:
       type: object
       required: [id, entityType, entityId, title, actorName, actorKind, at, internal]
@@ -4248,9 +5645,9 @@ components:
         executive: { $ref: '#/components/schemas/UserRef' }
         createdBy: { $ref: '#/components/schemas/UserRef' }
         serviceRequests: { type: array, items: { $ref: '#/components/schemas/ServiceRequestView' } }
-        quotations: { type: array, items: { type: object }, description: Empty until M2 }
-        proposals: { type: array, items: { type: object }, description: Empty until M2 }
-        decisions: { type: array, items: { type: object }, description: Empty until M2 }
+        quotations: { type: array, items: { $ref: '#/components/schemas/QuotationSummary' }, description: 'Quotations with at least one submitted version (never partner drafts), oldest first' }
+        proposals: { type: array, items: { $ref: '#/components/schemas/ProposalSummary' }, description: Newest first }
+        decisions: { type: array, items: { $ref: '#/components/schemas/CustomerDecision' }, description: Oldest first }
         bookings: { type: array, items: { type: object }, description: Empty until M3 }
         payments: { type: array, items: { type: object }, description: Empty until M3 }
         tasks: { type: array, items: { $ref: '#/components/schemas/Task' } }
@@ -4385,11 +5782,11 @@ components:
         serviceCategoryId: { type: string }
         status: { $ref: '#/components/schemas/AppServiceRequestStatus' }
         answers: { type: object, additionalProperties: true }
-        statusMessage: { type: [string, 'null'] }
+        statusMessage: { type: [string, 'null'], description: '"Accepted in {title} – awaiting confirmation." while a proposal acceptance is live, else null' }
         preferredPartnerId: { type: [string, 'null'] }
-        acceptedQuotationId: { type: [string, 'null'] }
-        acceptedProposalId: { type: [string, 'null'] }
-        bookingId: { type: [string, 'null'] }
+        acceptedQuotationId: { type: 'null', description: Retired in M2; always null }
+        acceptedProposalId: { type: [string, 'null'], description: The proposal whose acceptance covers this service and is not released }
+        bookingId: { type: [string, 'null'], description: 'null until M3' }
         alternativePartnerRequested: { type: boolean }
         createdAt: { type: string, format: date-time }
     AppActivityEntry:
@@ -4408,6 +5805,918 @@ components:
       properties:
         event: { $ref: '#/components/schemas/AppEvent' }
         serviceRequests: { type: array, items: { $ref: '#/components/schemas/AppServiceRequest' } }
-        availableQuotationCount: { type: integer, description: '0 until M2' }
-        pendingActions: { type: array, items: { type: string } }
+        availableQuotationCount: { type: integer, description: 'Packages of live, unexpired proposals the customer can respond to (0 for drafts)' }
+        pendingActions:
+          type: array
+          items: { type: string }
+          description: |
+            "Finish and submit your request" (draft), "Reply to CatApp's question" (clarification required) and
+            "Review 1 option" / "Review {n} options" when availableQuotationCount > 0 and a service shows
+            `quotations_available`.
         unreadMessages: { type: integer, description: '0 until M4' }
+    # --- M2: sourcing (M2 spec § 4.2, § 4.3, § 7.6)
+    InvitationStatus:
+      type: string
+      enum: [sent, viewed, accepted, declined, clarification_requested, quoted, withdrawn_by_admin, expired]
+    InvitationFollowUp:
+      type: object
+      required: [at, byId]
+      properties:
+        at: { type: string, format: date-time }
+        byId: { type: string }
+        note: { type: string }
+    InvitationView:
+      type: object
+      description: Optional keys are left out when empty.
+      required: [id, serviceRequestId, eventId, partnerId, status, sentAt, requirementVersionSeen, matchedBy, followUps, version, partnerName, partnerCity, requirementsChanged]
+      properties:
+        id: { type: string }
+        serviceRequestId: { type: string }
+        eventId: { type: string }
+        partnerId: { type: string }
+        status: { $ref: '#/components/schemas/InvitationStatus' }
+        sentAt: { type: string, format: date-time }
+        sentById: { type: string }
+        viewedAt: { type: string, format: date-time }
+        respondedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        declineReason: { type: string }
+        clarificationQuestion: { type: string }
+        clarificationAnswer: { type: string }
+        requirementVersionSeen: { type: integer }
+        matchedBy: { type: string, enum: [auto_eligibility, manual] }
+        followUps: { type: array, items: { $ref: '#/components/schemas/InvitationFollowUp' } }
+        version: { type: integer }
+        partnerName: { type: string }
+        partnerCity: { type: string }
+        quotationId: { type: string, description: Newest main (non-alternative) quotation of the invitation }
+        quotationStatus: { type: string }
+        requirementsChanged: { type: boolean, description: The partner saw an older requirement revision and the invitation is live or quoted }
+    OverdueInvitationRow:
+      allOf:
+        - { $ref: '#/components/schemas/InvitationView' }
+        - type: object
+          required: [eventReference, eventName, serviceName]
+          properties:
+            eventReference: { type: string }
+            eventName: { type: string }
+            serviceName: { type: string }
+    EligibilityView:
+      type: object
+      required: [partnerId, businessName, city, eligible, reasons, warnings, alreadyInvited, rating, responseRate, bookingsOnDate, capacityOnDate]
+      properties:
+        partnerId: { type: string }
+        businessName: { type: string }
+        city: { type: string }
+        eligible: { type: boolean }
+        reasons: { type: array, items: { type: string } }
+        warnings: { type: array, items: { type: string } }
+        alreadyInvited: { type: boolean, description: An invitation that is not withdrawn or expired exists }
+        rating: { type: [number, 'null'] }
+        responseRate: { type: [integer, 'null'], description: Percent of non-withdrawn invitations answered }
+        bookingsOnDate: { type: integer }
+        capacityOnDate: { type: integer }
+    SendQuotationRequestsResult:
+      type: object
+      required: [sent, skipped]
+      properties:
+        sent: { type: integer }
+        skipped: { type: array, items: { type: string }, description: '"{businessName}: {reasons}" or "{businessName}: already invited"' }
+    PartnerCalendar:
+      type: object
+      required: [marks, bookings, dailyCapacity]
+      properties:
+        marks: { type: array, items: { $ref: '#/components/schemas/PartnerAvailabilityEntry' } }
+        bookings: { type: array, items: { type: object }, description: Empty until M3 }
+        dailyCapacity: { type: integer }
+    # --- M2: quotations (M2 spec § 4.3, § 4.4, § 7.5)
+    QuotationStatus:
+      type: string
+      enum: [draft, submitted, under_review, revision_requested, approved, rejected, withdrawn, superseded, expired]
+    QuotationVersionKind: { type: string, enum: [partner_submission, partner_revision, negotiated] }
+    PricingStatus: { type: string, enum: [active, pending_approval, replaced, rejected] }
+    QuotationItem:
+      type: object
+      required: [id, method, quantity, unitPrice]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64 }
+        name: { type: string, maxLength: 160 }
+        description: { type: string, maxLength: 2000 }
+        method: { type: string, enum: [fixed, per_guest, per_plate, per_hour, per_day, per_unit, custom] }
+        quantity: { type: number, minimum: -1000000, maximum: 1000000, description: Up to 2 decimals }
+        unit: { type: string, maxLength: 32 }
+        unitPrice: { type: integer, description: paise }
+        discountBp: { type: integer }
+        taxBp: { type: integer }
+    QuotationCharge:
+      type: object
+      required: [id, kind, amount]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64 }
+        kind: { type: string, enum: [transportation, service_staff, equipment, setup, accommodation, overtime, other] }
+        label: { type: string, maxLength: 160 }
+        amount: { type: integer, description: paise }
+        taxBp: { type: integer }
+    QuotationContent:
+      type: object
+      description: |
+        The partner's quotation (draft or version). Lists may be empty in a draft; submission rules run on submit.
+        Ids are unique across items, charges, complimentary and optional lines ("This id is already used in the
+        quotation."). A computed total beyond 1e14 paise → 422 "The amounts are too large.".
+      properties:
+        packageName: { type: string, maxLength: 160 }
+        description: { type: string, maxLength: 5000 }
+        items: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/QuotationItem' } }
+        charges: { type: array, maxItems: 30, items: { $ref: '#/components/schemas/QuotationCharge' } }
+        discount:
+          type: [object, 'null']
+          required: [type, value]
+          properties:
+            label: { type: string, maxLength: 80 }
+            type: { type: string, enum: [flat, percent] }
+            value: { type: integer, minimum: 0, description: 'paise for flat, bp for percent' }
+        complimentary:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string, maxLength: 64 }
+              title: { type: string, maxLength: 160 }
+              description: { type: string, maxLength: 2000 }
+              indicativeValue: { type: integer, minimum: 0 }
+        optional:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [id, price]
+            properties:
+              id: { type: string, maxLength: 64 }
+              title: { type: string, maxLength: 160 }
+              description: { type: string, maxLength: 2000 }
+              price: { type: integer }
+              taxBp: { type: integer }
+        inclusions: { type: array, maxItems: 50, items: { type: string, maxLength: 300 } }
+        exclusions: { type: array, maxItems: 50, items: { type: string, maxLength: 300 } }
+        terms: { type: string, maxLength: 10000 }
+        cancellationTerms: { type: string, maxLength: 10000 }
+        advance:
+          type: [object, 'null']
+          properties:
+            basisPoints: { type: integer }
+            fixedAmount: { type: integer }
+            dueDays: { type: integer, minimum: 0, maximum: 365 }
+        validUntil: { type: string, format: date }
+        availabilityConfirmed: { type: boolean }
+        availabilityNote: { type: string, maxLength: 500 }
+        notesToCatApp: { type: string, maxLength: 2000 }
+    QuotationBreakdown:
+      type: object
+      description: Computed from the version's content by the shared calculator (addition to the mock; integer paise; optional extras not selected).
+      properties:
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              base: { type: integer }
+              lineDiscount: { type: integer }
+              quotationDiscountShare: { type: integer }
+              taxable: { type: integer }
+              tax: { type: integer }
+              total: { type: integer }
+        itemsBase: { type: integer }
+        lineDiscounts: { type: integer }
+        quotationDiscount: { type: integer }
+        itemsNet: { type: integer }
+        charges: { type: integer }
+        chargesTax: { type: integer }
+        itemsTax: { type: integer }
+        extrasAmount: { type: integer }
+        extrasTax: { type: integer }
+        taxTotal: { type: integer }
+        total: { type: integer }
+        baseTotal: { type: integer }
+        advance: { type: integer }
+        balance: { type: integer }
+        complimentaryValue: { type: integer }
+        discountTotal: { type: integer }
+    QuotationVersion:
+      type: object
+      required: [version, kind, content, total, authorName, createdAt, breakdown]
+      properties:
+        version: { type: integer }
+        kind: { $ref: '#/components/schemas/QuotationVersionKind' }
+        content: { $ref: '#/components/schemas/QuotationContent' }
+        total: { type: integer }
+        reason: { type: string }
+        authorId: { type: string }
+        authorName: { type: string }
+        createdAt: { type: string, format: date-time }
+        partnerAgreed: { type: boolean }
+        breakdown: { $ref: '#/components/schemas/QuotationBreakdown' }
+    QuotationLineComment:
+      type: object
+      required: [itemId, comment]
+      properties:
+        itemId: { type: string }
+        comment: { type: string, maxLength: 1000 }
+    QuotationRevisionRequest:
+      type: object
+      required: [message, at, byName]
+      properties:
+        message: { type: string }
+        at: { type: string, format: date-time }
+        byName: { type: string, description: Always "CatApp care" }
+        lineComments: { type: array, items: { $ref: '#/components/schemas/QuotationLineComment' } }
+    PricingDecision:
+      type: object
+      required: [id, quotationVersion, partnerPayable, commission, customerPrice, platformRevenue, override, status, setByName]
+      properties:
+        id: { type: string }
+        quotationVersion: { type: integer }
+        partnerPayable: { type: integer, description: 0 without internal.finance.view }
+        commission: { type: integer, description: 0 without internal.finance.view }
+        customerPrice: { type: integer }
+        platformRevenue: { type: integer, description: 0 without internal.finance.view }
+        override: { type: boolean }
+        overrideReason: { type: string }
+        status: { $ref: '#/components/schemas/PricingStatus' }
+        setById: { type: string }
+        setByName: { type: string }
+        approvedById: { type: string }
+        at: { type: string, format: date-time }
+    QuotationReviewAction:
+      type: object
+      required: [id, action, byId, byName, at]
+      properties:
+        id: { type: string }
+        action: { type: string, enum: [submitted, revised, review_started, revision_requested, clarification_requested, approved, rejected, withdrawn, negotiation_note, price_set, override_requested, override_approved, override_rejected, superseded, expired] }
+        note: { type: string }
+        version: { type: integer }
+        byId: { type: string, description: '"system" for automatic entries' }
+        byName: { type: string }
+        at: { type: string, format: date-time }
+    Quotation:
+      type: object
+      description: Staff shape. The working draft is never shown to staff.
+      required: [id, reference, eventId, serviceRequestId, invitationId, partnerId, serviceCategoryId, status, versions, pricing, reviewLog, version]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        eventId: { type: string }
+        serviceRequestId: { type: string }
+        invitationId: { type: string }
+        partnerId: { type: string }
+        serviceCategoryId: { type: string }
+        status: { $ref: '#/components/schemas/QuotationStatus' }
+        versions: { type: array, items: { $ref: '#/components/schemas/QuotationVersion' } }
+        approvedVersion: { type: integer }
+        pricing: { type: array, items: { $ref: '#/components/schemas/PricingDecision' } }
+        reviewLog: { type: array, items: { $ref: '#/components/schemas/QuotationReviewAction' } }
+        negotiationNotes: { type: string }
+        alternativeOf: { type: string }
+        revisionRequest: { $ref: '#/components/schemas/QuotationRevisionRequest' }
+        createdAt: { type: string, format: date-time }
+        submittedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer }
+    PartnerQuotation:
+      type: object
+      description: Partner shape — never pricing, review log or negotiation notes.
+      required: [id, reference, status, versions, version]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        status: { $ref: '#/components/schemas/QuotationStatus' }
+        versions: { type: array, items: { $ref: '#/components/schemas/QuotationVersion' } }
+        draft: { $ref: '#/components/schemas/QuotationContent' }
+        approvedVersion: { type: integer }
+        revisionRequest: { $ref: '#/components/schemas/QuotationRevisionRequest' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        invitationId: { type: string }
+        serviceCategoryId: { type: string }
+        alternativeOf: { type: string }
+        version: { type: integer }
+    QuotationSummary:
+      type: object
+      required: [id, reference, partnerId, partnerName, serviceRequestId, serviceCategoryId, serviceName, status, packageName, latestVersion, total, complimentaryCount, optionalCount]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        partnerId: { type: string }
+        partnerName: { type: string }
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        serviceName: { type: string }
+        status: { $ref: '#/components/schemas/QuotationStatus' }
+        packageName: { type: string, description: '"—" when missing' }
+        latestVersion: { type: integer }
+        approvedVersion: { type: integer }
+        total: { type: integer }
+        customerPrice: { type: integer, description: 'Active price, when set' }
+        validUntil: { type: string, format: date }
+        submittedAt: { type: string, format: date-time }
+        complimentaryCount: { type: integer }
+        optionalCount: { type: integer }
+    QuotationRow:
+      allOf:
+        - { $ref: '#/components/schemas/QuotationSummary' }
+        - type: object
+          required: [eventId, eventReference, eventName, eventDate]
+          properties:
+            eventId: { type: string }
+            eventReference: { type: string }
+            eventName: { type: string }
+            eventDate: { type: string, format: date }
+            executive: { $ref: '#/components/schemas/UserRef' }
+    QuotationDetail:
+      type: object
+      required: [quotation, partner, event, serviceRequest, suggestedCommission, commissionSource, permissions]
+      properties:
+        quotation: { $ref: '#/components/schemas/Quotation' }
+        partner:
+          type: object
+          required: [id, reference, businessName, city, verification, logoColor, completedBookings]
+          properties:
+            id: { type: string }
+            reference: { type: string }
+            businessName: { type: string }
+            city: { type: string }
+            verification: { type: string }
+            logoColor: { type: string }
+            rating: { type: number, description: Omitted when the partner has no rating }
+            responseRate: { type: integer, description: Percent; omitted when there is nothing to measure }
+            completedBookings: { type: integer }
+        event:
+          type: object
+          required: [id, reference, name, location, customerName]
+          properties:
+            id: { type: string }
+            reference: { type: string }
+            name: { type: string }
+            date: { type: string, format: date, description: Omitted when the event has no date }
+            location: { type: string }
+            guestCount: { type: integer, description: Omitted when unknown }
+            customerName: { type: string }
+        serviceRequest: { $ref: '#/components/schemas/ServiceRequestView' }
+        suggestedCommission: { type: integer, description: Standard commission on the latest version; 0 without internal.finance.view }
+        commissionSource: { type: string, description: 'e.g. "service category · 10%"; empty without internal.finance.view' }
+        permissions:
+          type: object
+          required: [review, approve, overridePrice, seeFinance]
+          properties:
+            review: { type: boolean }
+            approve: { type: boolean }
+            overridePrice: { type: boolean }
+            seeFinance: { type: boolean }
+    QuotationComparisonColumn:
+      type: object
+      required: [quotationId, reference, partnerName, status, version, packageName, base, charges, discount, taxes, total, complimentary, optional, inclusions, exclusions, availability, advance, validUntil]
+      properties:
+        quotationId: { type: string }
+        reference: { type: string }
+        partnerName: { type: string }
+        partnerRating: { type: number }
+        partnerResponseRate: { type: integer }
+        completedBookings: { type: integer }
+        status: { $ref: '#/components/schemas/QuotationStatus' }
+        version: { type: integer }
+        packageName: { type: string }
+        base: { type: integer }
+        charges: { type: integer }
+        discount: { type: integer }
+        taxes: { type: integer }
+        total: { type: integer }
+        customerPrice: { type: integer }
+        partnerPayable: { type: integer, description: Only with internal.finance.view }
+        complimentary: { type: array, items: { type: string } }
+        optional: { type: array, items: { type: object, required: [title, price], properties: { title: { type: string }, price: { type: integer } } } }
+        inclusions: { type: array, items: { type: string } }
+        exclusions: { type: array, items: { type: string } }
+        availability: { type: string, description: '"Confirmed", "Confirmed — {note}" or "Not confirmed"' }
+        cancellationTerms: { type: string }
+        advance: { type: string, description: 'e.g. "30%" or "₹5,000"' }
+        validUntil: { type: string, format: date }
+    QuotationComparison:
+      type: object
+      required: [eventId, eventName, service, columns]
+      properties:
+        eventId: { type: string }
+        eventName: { type: string }
+        service: { $ref: '#/components/schemas/ServiceRequestView' }
+        columns: { type: array, items: { $ref: '#/components/schemas/QuotationComparisonColumn' } }
+    PartnerRequestView:
+      type: object
+      description: What a partner sees of an invitation — no customer identity, venue or budget.
+      required: [invitation, event, service, requirementsChanged, alternatives]
+      properties:
+        invitation: { $ref: '#/components/schemas/PartnerInvitation' }
+        event:
+          type: object
+          description: date, startTime and guestCount are omitted when unknown
+          required: [reference, categoryName, approximateLocation, setting]
+          properties:
+            reference: { type: string }
+            categoryName: { type: string }
+            date: { type: string, format: date }
+            startTime: { type: string }
+            approximateLocation: { type: string }
+            guestCount: { type: integer }
+            setting: { type: string }
+        service:
+          type: object
+          required: [id, reference, serviceCategoryId, name, answers, notes, attachments, requirementVersion]
+          properties:
+            id: { type: string }
+            reference: { type: string }
+            serviceCategoryId: { type: string }
+            name: { type: string }
+            answers: { type: object, additionalProperties: true }
+            notes: { type: string }
+            schema: { $ref: '#/components/schemas/DynamicFormSchema', description: "The service's published question schema; omitted when there is none" }
+            attachments: { type: array, items: { $ref: '#/components/schemas/Attachment' }, description: Non-internal files with partner URLs }
+            requirementVersion: { type: integer }
+        requirementsChanged: { type: boolean }
+        quotation: { $ref: '#/components/schemas/PartnerQuotation', description: 'The main quotation (else the first one); omitted when none' }
+        alternatives:
+          type: array
+          items:
+            type: object
+            required: [id, reference, status]
+            properties:
+              id: { type: string }
+              reference: { type: string }
+              status: { $ref: '#/components/schemas/QuotationStatus' }
+    PartnerInvitation:
+      type: object
+      description: The partner's view of an invitation — `InvitationView` without partnerName, partnerCity, quotationId, quotationStatus and requirementsChanged.
+      required: [id, serviceRequestId, eventId, partnerId, status, sentAt, requirementVersionSeen, matchedBy, followUps, version]
+      properties:
+        id: { type: string }
+        serviceRequestId: { type: string }
+        eventId: { type: string }
+        partnerId: { type: string }
+        status: { $ref: '#/components/schemas/InvitationStatus' }
+        sentAt: { type: string, format: date-time }
+        sentById: { type: string }
+        viewedAt: { type: string, format: date-time }
+        respondedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        declineReason: { type: string }
+        clarificationQuestion: { type: string }
+        clarificationAnswer: { type: string }
+        requirementVersionSeen: { type: integer }
+        matchedBy: { type: string, enum: [auto_eligibility, manual] }
+        followUps: { type: array, items: { $ref: '#/components/schemas/InvitationFollowUp' } }
+        version: { type: integer }
+    PartnerQuotationView:
+      type: object
+      required: [quotation, request]
+      properties:
+        quotation: { $ref: '#/components/schemas/PartnerQuotation' }
+        request: { $ref: '#/components/schemas/PartnerRequestView' }
+    PartnerQuotationEnvelope:
+      type: object
+      required: [data]
+      properties: { data: { $ref: '#/components/schemas/PartnerQuotationView' } }
+    PartnerOverview:
+      type: object
+      required: [partner, counts, outstandingSettlement, upcoming, recentRequests]
+      properties:
+        partner: { $ref: '#/components/schemas/ServicePartner' }
+        counts:
+          type: object
+          required: [newRequests, awaitingResponse, underReview, revisionRequested, upcomingBookings, unreadMessages]
+          properties:
+            newRequests: { type: integer }
+            awaitingResponse: { type: integer }
+            underReview: { type: integer }
+            revisionRequested: { type: integer }
+            upcomingBookings: { type: integer, description: 0 until M3 }
+            unreadMessages: { type: integer, description: 0 until M4 }
+        outstandingSettlement: { type: integer, description: 0 until M3 }
+        upcoming: { type: array, items: { type: object }, description: Empty until M3 }
+        recentRequests: { type: array, items: { $ref: '#/components/schemas/PartnerRequestView' }, maxItems: 5 }
+    CommissionRule:
+      type: object
+      required: [id, scope, model, active, effectiveFrom, version]
+      properties:
+        id: { type: string }
+        scope: { type: string, enum: [default, service_category, partner] }
+        serviceCategoryId: { type: string }
+        partnerId: { type: string }
+        model: { type: string, enum: [percentage, fixed_fee] }
+        rateBp: { type: integer, minimum: 0, maximum: 5000 }
+        fixedFee: { type: integer, minimum: 0 }
+        active: { type: boolean }
+        effectiveFrom: { type: string, format: date }
+        notes: { type: string }
+        version: { type: integer }
+    CommissionRuleInput:
+      type: object
+      required: [scope, model, effectiveFrom]
+      properties:
+        scope: { type: string, enum: [default, service_category, partner] }
+        serviceCategoryId: { type: [string, 'null'] }
+        partnerId: { type: [string, 'null'] }
+        model: { type: string, enum: [percentage, fixed_fee] }
+        rateBp: { type: [integer, 'null'], minimum: 0, maximum: 5000 }
+        fixedFee: { type: [integer, 'null'], minimum: 0 }
+        active: { type: boolean, default: true }
+        effectiveFrom: { type: string, format: date }
+        notes: { type: string, maxLength: 1000 }
+        reason: { type: string, maxLength: 1000, description: Stored on the audit entry }
+    # --- M2: proposals (M2 spec § 4.5–4.7, § 6)
+    ProposalStatus:
+      type: string
+      enum: [draft, pending_approval, approved, published, viewed, clarification_requested, modification_requested, partially_accepted, accepted, declined, expired, superseded, withdrawn]
+    QuotationDiscount:
+      type: object
+      required: [type, value]
+      properties:
+        label: { type: string, maxLength: 80 }
+        type: { type: string, enum: [flat, percent] }
+        value: { type: integer, minimum: 0, description: Paise (flat) or basis points (percent) }
+    ProposalLine:
+      type: object
+      required: [id, serviceRequestId, quotationId, quotationVersion, title, customerAmount]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64 }
+        serviceRequestId: { type: string, description: Server-set from the quotation }
+        serviceCategoryId: { type: string, description: Server-set }
+        quotationId: { type: string }
+        quotationVersion: { type: integer, minimum: 1 }
+        partnerId: { type: string, description: Server-set }
+        title: { type: string, maxLength: 255 }
+        description: { type: [string, 'null'], maxLength: 5000 }
+        inclusions: { type: array, maxItems: 50, items: { type: string, maxLength: 300 } }
+        customerAmount: { type: integer, minimum: 0, description: Tax-inclusive; server-set from the active pricing for the line's version }
+        partnerPayable: { type: integer, description: Server-set; 0 without internal.finance.view }
+        taxIncluded: { type: integer, description: Server-set (the quotation version's tax) }
+    ProposalPackage:
+      type: object
+      required: [id, tier, name, lines]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64 }
+        tier: { type: string, enum: [essential, premium, luxury, custom] }
+        name: { type: string, maxLength: 120 }
+        summary: { type: [string, 'null'] }
+        lines: { type: array, maxItems: 30, items: { $ref: '#/components/schemas/ProposalLine' } }
+        discount: { oneOf: [{ $ref: '#/components/schemas/QuotationDiscount' }, { type: 'null' }], description: Applies only to full acceptance }
+        complimentary:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [title]
+            properties:
+              id: { type: string }
+              title: { type: string, maxLength: 160 }
+              description: { type: string }
+              indicativeValue: { type: integer, minimum: 0 }
+        optional:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [id, title, price]
+            properties:
+              id: { type: string, description: '"{lineId}:{extraId}"' }
+              title: { type: string, maxLength: 160 }
+              description: { type: [string, 'null'] }
+              price: { type: integer, minimum: 0 }
+              taxBp: { type: integer, minimum: 0, maximum: 10000 }
+        recommended: { type: boolean }
+    ProposalVersion:
+      type: object
+      required: [packages, allowPartialAcceptance, advance, validUntil]
+      properties:
+        version: { type: integer, description: Server-kept }
+        title: { type: string, maxLength: 200 }
+        introduction: { type: string, maxLength: 5000 }
+        packages: { type: array, maxItems: 6, items: { $ref: '#/components/schemas/ProposalPackage' } }
+        allowPartialAcceptance: { type: boolean }
+        terms: { type: string, maxLength: 10000 }
+        cancellationTerms: { type: string, maxLength: 10000 }
+        paymentTerms: { type: string, maxLength: 10000 }
+        advance:
+          type: object
+          required: [dueDays]
+          properties:
+            basisPoints: { type: integer, minimum: 0, maximum: 10000 }
+            fixedAmount: { type: integer, minimum: 0 }
+            dueDays: { type: integer, minimum: 0, maximum: 365 }
+        validUntil: { type: string, format: date }
+        taxes:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [label, basisPoints]
+            properties:
+              label: { type: string, maxLength: 80 }
+              basisPoints: { type: integer, minimum: 0, maximum: 5000 }
+        createdById: { type: [string, 'null'] }
+        createdByName: { type: string }
+        createdAt: { type: string, format: date-time }
+        publishedAt: { type: string, format: date-time }
+        publishedById: { type: string }
+        changeSummary: { type: [string, 'null'], maxLength: 2000 }
+    ProposalApproval:
+      type: object
+      required: [requestedAt, requestedById]
+      properties:
+        requestedAt: { type: string, format: date-time }
+        requestedById: { type: string }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        decidedById: { type: [string, 'null'], description: null for automatic approval }
+        decision: { type: [string, 'null'], enum: [approved, rejected, null] }
+        note: { type: [string, 'null'] }
+    Proposal:
+      type: object
+      required: [id, reference, eventId, status, draft, versions, internalNotes, version]
+      properties:
+        id: { type: string }
+        reference: { type: string, example: PRP-2026-0001 }
+        eventId: { type: string }
+        status: { $ref: '#/components/schemas/ProposalStatus' }
+        draft: { $ref: '#/components/schemas/ProposalVersion' }
+        versions: { type: array, items: { $ref: '#/components/schemas/ProposalVersion' }, description: Published versions }
+        publishedVersion: { type: [integer, 'null'] }
+        approval: { oneOf: [{ $ref: '#/components/schemas/ProposalApproval' }, { type: 'null' }] }
+        internalNotes: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer }
+    ProposalSummary:
+      type: object
+      required: [id, reference, eventId, eventName, customerName, status, draftVersion, packageCount, serviceCount, totalFrom]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        eventId: { type: string }
+        eventName: { type: string }
+        customerName: { type: string }
+        status: { $ref: '#/components/schemas/ProposalStatus' }
+        publishedVersion: { type: [integer, 'null'] }
+        draftVersion: { type: integer }
+        packageCount: { type: integer }
+        serviceCount: { type: integer, description: Distinct service requests }
+        totalFrom: { type: integer, description: 'Lowest positive package total, else 0' }
+        validUntil: { type: [string, 'null'], format: date }
+        updatedAt: { type: string, format: date-time }
+        executive: { oneOf: [{ $ref: '#/components/schemas/UserRef' }, { type: 'null' }] }
+    BuilderQuotationOption:
+      type: object
+      required: [serviceRequestId, serviceCategoryId, serviceName, quotations]
+      properties:
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        serviceName: { type: string }
+        quotations:
+          type: array
+          items:
+            type: object
+            required: [quotationId, reference, partnerId, partnerName, version, customerPrice, partnerPayable, taxIncluded]
+            properties:
+              quotationId: { type: string }
+              reference: { type: string }
+              partnerId: { type: string }
+              partnerName: { type: string }
+              version: { type: integer, description: Approved version }
+              packageName: { type: string }
+              description: { type: string }
+              inclusions: { type: array, items: { type: string } }
+              customerPrice: { type: integer }
+              partnerPayable: { type: integer, description: 0 without internal.finance.view }
+              taxIncluded: { type: integer }
+              validUntil: { type: [string, 'null'], format: date }
+              complimentary:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    title: { type: string }
+                    indicativeValue: { type: integer }
+              optional:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    title: { type: string }
+                    price: { type: integer }
+                    taxBp: { type: integer }
+    CustomerDecision:
+      type: object
+      required: [id, proposalId, proposalVersion, eventId, kind, acceptedLineIds, selectedOptionalIds, at, channel, simulated]
+      properties:
+        id: { type: string }
+        proposalId: { type: string }
+        proposalVersion: { type: integer }
+        eventId: { type: string }
+        packageId: { type: [string, 'null'] }
+        kind: { type: string, enum: [viewed, clarification_requested, modification_requested, accepted, partially_accepted, declined] }
+        acceptedLineIds: { type: array, items: { type: string } }
+        selectedOptionalIds: { type: array, items: { type: string } }
+        message: { type: [string, 'null'] }
+        at: { type: string, format: date-time }
+        channel: { type: string, enum: [mobile_app, recorded_by_staff] }
+        recordedById: { type: [string, 'null'] }
+        channelDetail: { type: [string, 'null'], enum: [phone, whatsapp, email, in_person, customer_app, null] }
+        simulated: { type: boolean, const: false }
+        idempotencyKey: { type: [string, 'null'] }
+    DecisionInput:
+      type: object
+      required: [kind, channel]
+      properties:
+        proposalId: { type: string, description: Ignored; the path id is used }
+        kind: { type: string, enum: [viewed, clarification_requested, modification_requested, accepted, partially_accepted, declined] }
+        packageId: { type: string }
+        lineIds: { type: array, items: { type: string }, description: Empty = every line of the package }
+        optionalIds: { type: array, items: { type: string } }
+        message: { type: string, maxLength: 2000 }
+        channel: { type: string, const: recorded_by_staff }
+        channelDetail: { type: string, enum: [phone, whatsapp, email, in_person, customer_app] }
+        simulated: { type: boolean, const: false }
+        idempotencyKey: { type: string, description: Informational; the Idempotency-Key header is what counts }
+    ProposalDetail:
+      type: object
+      required: [proposal, event, options, decisions, validationErrors, needsApproval, permissions]
+      properties:
+        proposal: { $ref: '#/components/schemas/Proposal' }
+        event:
+          type: object
+          required: [id, name, location, customerName, status]
+          properties:
+            id: { type: string }
+            reference: { type: [string, 'null'] }
+            name: { type: string }
+            date: { type: [string, 'null'], format: date }
+            location: { type: string }
+            guestCount: { type: [integer, 'null'] }
+            customerName: { type: string }
+            status: { $ref: '#/components/schemas/EventStatus' }
+        options: { type: array, items: { $ref: '#/components/schemas/BuilderQuotationOption' } }
+        decisions: { type: array, items: { $ref: '#/components/schemas/CustomerDecision' } }
+        validationErrors: { type: array, items: { type: string } }
+        needsApproval: { type: boolean }
+        permissions:
+          type: object
+          required: [edit, approve, publish, seeFinance, recordDecision]
+          properties:
+            edit: { type: boolean }
+            approve: { type: boolean }
+            publish: { type: boolean }
+            seeFinance: { type: boolean }
+            recordDecision: { type: boolean }
+    ProposalCustomerView:
+      type: object
+      required: [version, eventName, customerName, reference, status]
+      properties:
+        version: { $ref: '#/components/schemas/ProposalVersion' }
+        eventName: { type: string }
+        customerName: { type: string }
+        reference: { type: string }
+        status: { $ref: '#/components/schemas/ProposalStatus' }
+    AppProposalPackage:
+      type: object
+      required: [id, tier, name, recommended, lines, complimentary, optional, totals]
+      properties:
+        id: { type: string }
+        tier: { type: string, enum: [essential, premium, luxury, custom] }
+        name: { type: string }
+        summary: { type: [string, 'null'] }
+        recommended: { type: boolean }
+        discount:
+          description: Applies only when every line is accepted
+          oneOf:
+            - type: object
+              required: [label, type, value]
+              properties:
+                label: { type: string }
+                type: { type: string, enum: [flat, percent] }
+                value: { type: integer }
+            - type: 'null'
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, serviceRequestId, serviceCategoryId, serviceName, title, inclusions, partnerName, amount]
+            properties:
+              id: { type: string }
+              serviceRequestId: { type: string }
+              serviceCategoryId: { type: string }
+              serviceName: { type: string }
+              title: { type: string }
+              description: { type: [string, 'null'] }
+              inclusions: { type: array, items: { type: string } }
+              partnerName: { type: string, description: Business name only (decision 5) }
+              amount: { type: integer, description: Tax-inclusive customer amount }
+        complimentary:
+          type: array
+          items:
+            type: object
+            required: [title]
+            properties:
+              title: { type: string }
+              description: { type: [string, 'null'] }
+              indicativeValue: { type: [integer, 'null'] }
+        optional:
+          type: array
+          items:
+            type: object
+            required: [id, lineId, title, price, taxBp, priceWithTax]
+            properties:
+              id: { type: string }
+              lineId: { type: string }
+              title: { type: string }
+              description: { type: [string, 'null'] }
+              price: { type: integer }
+              taxBp: { type: integer }
+              priceWithTax: { type: integer }
+        totals:
+          type: object
+          description: Full package, no extras
+          required: [subtotal, discount, extraTax, total, advance, balance, complimentaryValue]
+          properties:
+            subtotal: { type: integer }
+            discount: { type: integer }
+            extraTax: { type: integer }
+            total: { type: integer }
+            advance: { type: integer }
+            balance: { type: integer }
+            complimentaryValue: { type: integer }
+    AppProposal:
+      type: object
+      description: |
+        The customer snapshot of the latest published version (allow-list, written once at publish) plus live
+        fields. Never contains partner payables, taxIncluded, quotation or partner ids, commission, revenue,
+        margins, internal notes or approval data. The mobile adapter flattens each package into a
+        ConsolidatedProposal (groupId = id) and keeps id + packageId for the decision call (decision 14).
+      required: [id, reference, eventId, version, title, validUntil, allowPartialAcceptance, advance, taxes, packages, status, acceptedLineIds, selectedOptionalIds, canRespond, expired]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        eventId: { type: string }
+        version: { type: integer }
+        title: { type: string }
+        introduction: { type: string }
+        publishedAt: { type: [string, 'null'], format: date-time }
+        validUntil: { type: string, format: date, description: Valid to the end of this IST day }
+        allowPartialAcceptance: { type: boolean }
+        terms: { type: string }
+        cancellationTerms: { type: string }
+        paymentTerms: { type: string }
+        advance:
+          type: object
+          required: [dueDays]
+          properties:
+            basisPoints: { type: [integer, 'null'] }
+            fixedAmount: { type: [integer, 'null'] }
+            dueDays: { type: integer }
+        taxes:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string }
+              basisPoints: { type: integer }
+        changeSummary: { type: [string, 'null'] }
+        packages: { type: array, items: { $ref: '#/components/schemas/AppProposalPackage' } }
+        status:
+          type: string
+          enum: [published, changes_requested, accepted, partially_accepted, declined, expired, superseded]
+          description: published/viewed → published; clarification/modification requested and a revision in progress → changes_requested
+        acceptedPackageId: { type: [string, 'null'] }
+        acceptedLineIds: { type: array, items: { type: string } }
+        selectedOptionalIds: { type: array, items: { type: string } }
+        canRespond: { type: boolean, description: Live status and validUntil ≥ today }
+        expired: { type: boolean }
+    AppDecision:
+      type: object
+      required: [id, proposalId, proposalVersion, kind, lineIds, optionalIds, at]
+      properties:
+        id: { type: string }
+        proposalId: { type: string }
+        proposalVersion: { type: integer }
+        kind: { type: string, enum: [accept, partial, decline, clarify, modify, viewed] }
+        packageId: { type: [string, 'null'] }
+        lineIds: { type: array, items: { type: string } }
+        optionalIds: { type: array, items: { type: string } }
+        message: { type: [string, 'null'] }
+        at: { type: string, format: date-time }
+    AppDecisionInput:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [accept, partial, decline, clarify, modify] }
+        packageId: { type: string, description: Required for accept and partial }
+        lineIds: { type: array, items: { type: string }, description: Required for partial; empty accept = whole package }
+        optionalIds: { type: array, items: { type: string } }
+        message: { type: string, maxLength: 2000 }

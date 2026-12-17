@@ -13,11 +13,15 @@ use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\Task;
 use App\Modules\Events\Support\EventGraphs;
 use App\Modules\Identity\Models\User;
+use App\Modules\Proposals\Support\ProposalSummaries;
+use App\Modules\Quotations\Support\QuotationSummaries;
 
 /**
  * Console `EventWorkspace` (spec § 6.5, mock `getEventWorkspace`).
- * Quotations, proposals, decisions, bookings, payments and conversations are
- * empty until M2–M4; `financial` (zeros) only with `internal.finance.view`;
+ * Quotations (submitted only, never partner drafts), proposals and customer
+ * decisions come from the M2 modules (spec § 7.6); bookings, payments and
+ * conversations are empty until M3–M4; `financial` (zeros) only with
+ * `internal.finance.view`;
  * customer phone/email only with `customers.contact.view`.
  */
 final class WorkspacePresenter
@@ -56,9 +60,9 @@ final class WorkspacePresenter
             'executive' => UserRef::of($event->executive),
             'createdBy' => UserRef::of($event->createdByStaff),
             'serviceRequests' => ServiceRequestPresenter::views($event->serviceRequests),
-            'quotations' => [],
-            'proposals' => [],
-            'decisions' => [],
+            'quotations' => QuotationSummaries::forEvent($event->id),
+            'proposals' => ProposalSummaries::forEvent($event->id, $viewer),
+            'decisions' => ProposalSummaries::decisionsForEvent($event->id),
             'bookings' => [],
             'payments' => [],
             'tasks' => array_values(Task::query()->where('event_id', $event->id)->orderByDesc('created_at')->orderByDesc('id')->get()

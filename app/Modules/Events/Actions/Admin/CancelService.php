@@ -12,10 +12,11 @@ use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\CatalogNames;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventActivity;
-use App\Modules\Events\Support\EventGraphs;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Identity\Models\User;
+use App\Modules\Proposals\Actions\ReleaseAcceptedLines;
+use App\Modules\Sourcing\Integration\InvitationLifecycle;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -23,11 +24,15 @@ use Illuminate\Support\Facades\DB;
  * `POST /admin/service-requests/{id}/cancel` (mock `cancelService`): a live
  * booking → 409; reason required (422) and already cancelled → 409
  * (additions). Sets the cancellation; open tasks related to the request are
- * cancelled (invitations are withdrawn from M2); audit
+ * cancelled; open invitations are withdrawn and their partners told, and the
+ * request's unreleased accepted line is released ("Service cancelled", M2
+ * spec § 7.6, decision 13); audit
  * `service_request.cancelled`; customer-visible activity; recompute.
  */
 final class CancelService
 {
+    public const RELEASED = 'Service cancelled';
+
     public const HAS_BOOKING = 'This service has a booking. Cancel the booking instead.';
 
     public function __construct(
@@ -49,11 +54,8 @@ final class CancelService
             if ($locked->isCancelled()) {
                 throw Errors::conflict(UpdateRequirements::CANCELLED);
             }
-            $graph = EventGraphs::of($event, [$locked]);
-            foreach ($graph->bookings as $b) {
-                if ($b['serviceRequestId'] === $locked->id && $b['status'] !== 'cancelled') {
-                    throw Errors::conflict(self::HAS_BOOKING);
-                }
+            if (CancelEvent::openBookings($event->id, $locked->id) > 0) {
+                throw Errors::conflict(self::HAS_BOOKING);
             }
 
             $locked->cancelled_at = Carbon::now();
@@ -62,6 +64,8 @@ final class CancelService
             $event->touch();
 
             $this->tasks->cancelForRelated('service_request', $locked->id);
+            InvitationLifecycle::serviceRequestCancelled($locked, $reason, $actor);
+            ReleaseAcceptedLines::forServiceRequest($locked->id, self::RELEASED);
             Audit::record('service_request.cancelled', $locked, reason: $reason, entityLabel: $locked->reference);
             EventActivity::record(
                 $event->id,

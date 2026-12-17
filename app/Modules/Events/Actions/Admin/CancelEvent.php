@@ -11,12 +11,13 @@ use App\Modules\Events\Support\ActivityActor;
 use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventActivity;
-use App\Modules\Events\Support\EventGraphs;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\EventVisibility;
 use App\Modules\Events\Support\Outbox;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionHolders;
+use App\Modules\Proposals\Actions\ReleaseAcceptedLines;
+use App\Modules\Sourcing\Integration\InvitationLifecycle;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -28,8 +29,10 @@ use Illuminate\Support\Facades\DB;
  *     (no active bookings, always true in M1).
  *
  * Reason required (422); already closed or cancelled → 409 (addition); open
- * bookings → 409. Sets `cancelled_at`, reason and who cancelled; open tasks
- * of the event are cancelled (invitations are withdrawn from M2); audit
+ * bookings → 409 (real bookings arrive in M3). Sets `cancelled_at`, reason
+ * and who cancelled; open tasks of the event are cancelled; open invitations
+ * are withdrawn without notifying partners and unreleased accepted lines are
+ * released ("Event cancelled", M2 spec § 7.6, decision 13); audit
  * `event.cancelled`; customer-visible activity "Event cancelled"; outbox
  * `supportUpdate` to the customer (decision 20); for a customer cancellation
  * also `event_cancellation_requested` to the executive and `events.assign`
@@ -40,6 +43,8 @@ final class CancelEvent
     public const REASON_REQUIRED = 'A reason is required.';
 
     public const ALREADY = 'This event is already closed or cancelled.';
+
+    public const RELEASED = 'Event cancelled';
 
     public const OPEN_BOOKINGS = 'Cancel or complete the event’s bookings first (Bookings tab). Refunds follow the booking terms.';
 
@@ -82,6 +87,17 @@ final class CancelEvent
         );
     }
 
+    /**
+     * Bookings (not cancelled or completed) of the event, or of one of its
+     * service requests. Bookings arrive in M3, so this is 0: the M2
+     * placeholders in the event graph (accepted lines) do not block a
+     * cancellation, they are released by it (decision 13).
+     */
+    public static function openBookings(string $eventId, ?string $serviceRequestId = null): int
+    {
+        return 0;
+    }
+
     public static function reason(mixed $reason): string
     {
         $reason = is_string($reason) ? trim($reason) : '';
@@ -97,9 +113,7 @@ final class CancelEvent
 
     private function cancel(Event $event, string $reason, string $by, ActivityActor $actor, ?User $staff): void
     {
-        $graph = EventGraphs::of($event, $event->serviceRequests()->get());
-        $open = array_filter($graph->bookings, fn (array $b): bool => ! in_array($b['status'], ['cancelled', 'completed'], true));
-        if ($open !== []) {
+        if (self::openBookings($event->id) > 0) {
             throw Errors::conflict(self::OPEN_BOOKINGS);
         }
 
@@ -109,6 +123,8 @@ final class CancelEvent
         $event->save();
 
         $this->tasks->cancelForEvent($event->id);
+        InvitationLifecycle::eventCancelled($event->id, $reason);
+        ReleaseAcceptedLines::forEvent($event->id, self::RELEASED);
         $audit = Audit::record('event.cancelled', $event, reason: $reason, entityLabel: $event->label());
         EventActivity::record($event->id, 'event', $event->id, 'Event cancelled', $reason, $actor, internal: false);
 

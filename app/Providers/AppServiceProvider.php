@@ -11,6 +11,11 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Sms\LogSmsGateway;
 use App\Modules\Identity\Sms\Msg91SmsGateway;
 use App\Modules\Identity\Sms\SmsGateway;
+use App\Modules\Proposals\Models\CustomerDecision;
+use App\Modules\Proposals\Models\Proposal;
+use App\Modules\Quotations\Models\CommissionRule;
+use App\Modules\Quotations\Models\Quotation;
+use App\Modules\Sourcing\Models\QuotationRequest;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -63,6 +68,12 @@ final class AppServiceProvider extends ServiceProvider
             'service_partner' => 'App\Modules\Partners\Models\ServicePartner',
             'event' => 'App\Modules\Events\Models\Event',
             'service_request' => 'App\Modules\Events\Models\ServiceRequest',
+            // M2 modules (spec § 1.4).
+            'quotation_request' => QuotationRequest::class,
+            'quotation' => Quotation::class,
+            'commission_rule' => CommissionRule::class,
+            'proposal' => Proposal::class,
+            'customer_decision' => CustomerDecision::class,
         ]);
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);

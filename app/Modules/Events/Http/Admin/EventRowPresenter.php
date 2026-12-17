@@ -19,7 +19,10 @@ use Illuminate\Support\Facades\DB;
 /**
  * Console `EventRow` (spec § 6.5, mock `eventRow`) for a page of events in a
  * fixed number of queries. `status` is the stored derived status; the next
- * action is derived from the event graph.
+ * action is derived from the event graph; the M2 facts of the whole page
+ * are loaded once (`EventGraphs::sourcingFacts`).
+ *
+ * @phpstan-import-type SourcingFacts from EventGraphs
  */
 final class EventRowPresenter
 {
@@ -49,9 +52,10 @@ final class EventRowPresenter
         $serviceNames = CatalogNames::services($serviceIds);
         $overdue = self::overdueTasks(array_map(fn (Event $e): string => $e->id, $list));
         $today = BusinessDate::today();
+        $facts = EventGraphs::sourcingFacts(array_map(fn (Event $e): string => $e->id, $list));
 
-        return array_map(function (Event $e) use ($serviceNames, $overdue, $today): array {
-            $graph = EventGraphs::of($e);
+        return array_map(function (Event $e) use ($serviceNames, $overdue, $today, $facts): array {
+            $graph = EventGraphs::of($e, null, $facts[$e->id]);
             $next = NextAction::for($graph, $e->status_internal, $today);
 
             return array_filter([
@@ -73,7 +77,7 @@ final class EventRowPresenter
                 ])->all()),
                 'budgetLabel' => MoneyFormat::budgetLabel($e->budget_mode, $e->budget_amount, $e->budget_min, $e->budget_max),
                 'executive' => UserRef::of($e->executive),
-                'quotationProgress' => ['requested' => 0, 'received' => 0, 'approved' => 0],
+                'quotationProgress' => self::quotationProgress($facts[$e->id]),
                 'status' => $e->status_internal->value,
                 'nextAction' => $next['label'] ?? null,
                 'priority' => $e->priority->value,
@@ -84,6 +88,22 @@ final class EventRowPresenter
                 'version' => $e->version,
             ], fn ($v) => $v !== null);
         }, $list);
+    }
+
+    /**
+     * Mock `quotationProgress`: invitations not withdrawn by CatApp, quotations
+     * with a submitted version, approved quotations.
+     *
+     * @param  SourcingFacts  $facts
+     * @return array{requested: int, received: int, approved: int}
+     */
+    public static function quotationProgress(array $facts): array
+    {
+        return [
+            'requested' => count(array_filter($facts['invitations'], fn (array $i): bool => $i['status'] !== 'withdrawn_by_admin')),
+            'received' => count(array_filter($facts['quotations'], fn (array $q): bool => $q['hasVersions'])),
+            'approved' => count(array_filter($facts['quotations'], fn (array $q): bool => $q['status'] === 'approved')),
+        ];
     }
 
     /**
