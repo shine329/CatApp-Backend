@@ -106,6 +106,7 @@ final class InvitationViews
                 'status' => $i->status->value,
                 'sentAt' => $i->sent_at->toIso8601ZuluString(),
                 'sentById' => $i->sent_by_id,
+                'invitedByCustomer' => $i->invited_by_customer_id !== null,
                 'viewedAt' => $i->viewed_at?->toIso8601ZuluString(),
                 'respondedAt' => $i->responded_at?->toIso8601ZuluString(),
                 'deadline' => $i->deadline?->toIso8601ZuluString(),

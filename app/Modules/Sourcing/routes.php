@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Modules\Sourcing\Http\Admin\AvailabilityController as AdminAvailabilityController;
 use App\Modules\Sourcing\Http\Admin\InvitationController;
+use App\Modules\Sourcing\Http\App\InvitationController as AppInvitationController;
 use App\Modules\Sourcing\Http\Partner\AvailabilityController as PartnerAvailabilityController;
 use Illuminate\Support\Facades\Route;
 
@@ -34,4 +35,9 @@ Route::prefix('admin')->middleware('surface.admin')->group(function (): void {
 Route::prefix('partner')->middleware('surface.partner')->group(function (): void {
     Route::get('availability', [PartnerAvailabilityController::class, 'show']);
     Route::put('availability/{date}', [PartnerAvailabilityController::class, 'update']);
+});
+
+// ---------------------------------------------------------------- customer app
+Route::prefix('app')->middleware('surface.app')->group(function (): void {
+    Route::post('service-requests/{id}/invitations', [AppInvitationController::class, 'send'])->middleware('idempotent:required');
 });

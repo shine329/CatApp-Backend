@@ -177,7 +177,7 @@ final class SendQuotationRequests
         });
     }
 
-    private static function isHardBlock(string $reason): bool
+    public static function isHardBlock(string $reason): bool
     {
         foreach (self::HARD_BLOCK_PREFIXES as $prefix) {
             if (str_starts_with($reason, $prefix)) {
@@ -228,7 +228,7 @@ final class SendQuotationRequests
      * @param  non-empty-list<string>  $ids
      * @return list<ServicePartner>
      */
-    private static function partners(array $ids): array
+    public static function partners(array $ids): array
     {
         $found = ServicePartner::query()->with('services')->whereIn('id', $ids)->get()->keyBy('id');
         $partners = [];

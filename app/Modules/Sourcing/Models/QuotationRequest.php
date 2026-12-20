@@ -29,6 +29,7 @@ use Illuminate\Support\Carbon;
  * @property InvitationStatus $status
  * @property Carbon $sent_at
  * @property string|null $sent_by_id
+ * @property string|null $invited_by_customer_id set when the customer invited the partner from the app
  * @property Carbon|null $viewed_at
  * @property Carbon|null $responded_at set once (`??=`)
  * @property Carbon|null $deadline

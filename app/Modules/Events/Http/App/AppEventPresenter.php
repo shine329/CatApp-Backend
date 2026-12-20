@@ -14,6 +14,7 @@ use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Proposals\Integration\CustomerOffers;
+use App\Modules\Sourcing\Integration\CustomerInvitations;
 use stdClass;
 
 /**
@@ -111,9 +112,10 @@ final class AppEventPresenter
      * `acceptedQuotationId` is retired (always null), `bookingId` arrives in M3.
      *
      * @param  array{proposalId: string, title: string}|null  $accepted  the service request's unreleased acceptance
+     * @param  list<array<string, mixed>>  $invitations  partners invited for this service (`CustomerInvitations`)
      * @return array<string, mixed>
      */
-    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null): array
+    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null, array $invitations = []): array
     {
         return [
             'id' => $sr->id,
@@ -127,6 +129,7 @@ final class AppEventPresenter
             'acceptedProposalId' => $accepted['proposalId'] ?? null,
             'bookingId' => null,
             'alternativePartnerRequested' => $sr->alternative_partner_requested,
+            'invitations' => $invitations,
             'createdAt' => $sr->created_at?->toIso8601ZuluString(),
         ];
     }
@@ -143,8 +146,9 @@ final class AppEventPresenter
         }
         $srs = $e->relationLoaded('serviceRequests') ? $e->serviceRequests : $e->serviceRequests()->get();
         $accepted = CustomerOffers::acceptedByServiceRequest($e->id);
+        $invitations = CustomerInvitations::byServiceRequest($e->id);
 
-        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null))->all());
+        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null, $invitations[$sr->id] ?? []))->all());
     }
 
     /**

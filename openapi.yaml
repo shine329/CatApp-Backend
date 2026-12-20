@@ -3027,6 +3027,50 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /app/service-requests/{id}/invitations:
+    post:
+      tags: [App]
+      operationId: invitePartnersFromApp
+      summary: Invite partners to quote for a service
+      description: |
+        The event owner invites 1–5 partners (`partnerIds`) to send a quotation for one service. Creates the same
+        quotation requests as `POST /admin/service-requests/{id}/invitations`, with `invited_by_customer_id` set,
+        no staff sender and a fixed 72 h deadline. Requirements need not be staff-verified; the event must be
+        submitted and open (409), the service not cancelled (409). At most 5 open customer invitations per
+        service. Partners not verified/active, not offering the service, already invited, or over the limit are
+        listed in `skipped`. Partner `quotation_request` notification, customer-visible activity, audit
+        `partner.invited`, notification to the assigned executive. Unknown service → 404 "Service not found.";
+        another customer's event → 404 "Event not found.".
+      security: [{ customerToken: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partnerIds]
+              properties:
+                partnerIds: { type: array, minItems: 1, maxItems: 5, items: { type: string } }
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [sent, skipped]
+                    properties:
+                      sent: { type: integer }
+                      skipped: { type: array, items: { type: string } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /app/events/{id}/cancellation-request:
     post:
       tags: [App]
@@ -5936,6 +5980,20 @@ components:
         acceptedProposalId: { type: [string, 'null'], description: The proposal whose acceptance covers this service and is not released }
         bookingId: { type: [string, 'null'], description: 'null until M3' }
         alternativePartnerRequested: { type: boolean }
+        invitations:
+          type: array
+          description: |
+            Partners invited to quote for this service (by the customer or by CatApp), oldest first.
+            Withdrawn invitations are left out. `invited` covers sent, viewed, accepted and clarification.
+          items:
+            type: object
+            required: [partnerId, partnerName, status, invitedAt, invitedByYou]
+            properties:
+              partnerId: { type: string }
+              partnerName: { type: string }
+              status: { type: string, enum: [invited, quoted, declined, expired] }
+              invitedAt: { type: string, format: date-time }
+              invitedByYou: { type: boolean }
         createdAt: { type: string, format: date-time }
     AppActivityEntry:
       type: object
