@@ -11,6 +11,7 @@ use App\Modules\Partners\Actions\AddPartnerNote;
 use App\Modules\Partners\Actions\ApplyVerificationAction;
 use App\Modules\Partners\Actions\CreatePartner;
 use App\Modules\Partners\Actions\ReviewPartnerDocument;
+use App\Modules\Partners\Actions\SetPartnerLogin;
 use App\Modules\Partners\Actions\UpdatePartner;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Partners\Queries\PartnerList;
@@ -98,6 +99,18 @@ final class PartnerController
     }
 
     /** `POST /admin/partners/{id}/notes` `{ text }` (partners.view) → 204. */
+    /** `GET /admin/partners/{id}/login` → `{ email, status, lastActiveAt } | null` (partners.manage). */
+    public function login(string $id): JsonResponse
+    {
+        return ApiResponse::data(SetPartnerLogin::view(SetPartnerLogin::loginOf(self::find($id))));
+    }
+
+    /** `PUT /admin/partners/{id}/login` `{ email, password }` → the login view (partners.manage). */
+    public function setLogin(Request $request, string $id, SetPartnerLogin $set): JsonResponse
+    {
+        return ApiResponse::data(SetPartnerLogin::view($set(self::actor($request), self::find($id), $request->all())));
+    }
+
     public function addNote(Request $request, string $id, AddPartnerNote $add): JsonResponse
     {
         $add(self::actor($request), self::find($id), $request->input('text'));

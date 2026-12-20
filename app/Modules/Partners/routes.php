@@ -35,6 +35,8 @@ Route::prefix('admin/partners')->middleware('surface.admin')->group(function ():
     Route::middleware('permission:partners.manage')->group(function (): void {
         Route::post('/', [AdminPartnerController::class, 'store'])->middleware('idempotent');
         Route::patch('{id}', [AdminPartnerController::class, 'update']);
+        Route::get('{id}/login', [AdminPartnerController::class, 'login']);
+        Route::put('{id}/login', [AdminPartnerController::class, 'setLogin']);
         Route::post('{id}/documents', [AdminPartnerController::class, 'addDocument'])->middleware('idempotent');
     });
     Route::middleware('permission:partners.verify')->group(function (): void {
