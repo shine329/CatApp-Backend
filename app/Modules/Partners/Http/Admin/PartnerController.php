@@ -15,6 +15,7 @@ use App\Modules\Partners\Actions\SetPartnerLogin;
 use App\Modules\Partners\Actions\UpdatePartner;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Partners\Queries\PartnerList;
+use App\Modules\Sourcing\Support\PartnerStats;
 use App\Shared\Geo\GeoQuery;
 use App\Shared\Http\Concurrency\VersionCheck;
 use App\Shared\Http\Query\ListQuery;
@@ -29,11 +30,18 @@ final class PartnerController
     public function index(Request $request): JsonResponse
     {
         $page = PartnerList::page(ListQuery::from($request), GeoQuery::point($request, 'nearLat', 'nearLng'));
+        $ids = [];
+        foreach ($page->items() as $row) {
+            assert(is_array($row) && $row['partner'] instanceof ServicePartner);
+            $ids[] = $row['partner']->id;
+        }
+        $stats = PartnerStats::forMany($ids);
 
-        return ApiResponse::paginated($page, function (mixed $row) use ($request): array {
+        return ApiResponse::paginated($page, function (mixed $row) use ($request, $stats): array {
             assert(is_array($row) && $row['partner'] instanceof ServicePartner);
             $resource = new PartnerRowResource($row['partner']);
             $resource->distanceKm = is_float($row['distanceKm'] ?? null) ? $row['distanceKm'] : null;
+            $resource->activeBookings = $stats[$row['partner']->id]['active'] ?? 0;
 
             return $resource->toArray($request);
         });

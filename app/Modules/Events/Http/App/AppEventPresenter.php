@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Modules\Events\Http\App;
 
+use App\Modules\Bookings\Domain\BookingStatus;
 use App\Modules\Content\Domain\PublicImage;
 use App\Modules\Events\Domain\BusinessDate;
+use App\Modules\Events\Domain\TaskStatus;
 use App\Modules\Events\Models\ActivityEntry;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
@@ -15,6 +17,7 @@ use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Proposals\Integration\CustomerOffers;
 use App\Modules\Sourcing\Integration\CustomerInvitations;
+use Illuminate\Support\Facades\DB;
 use stdClass;
 
 /**
@@ -28,6 +31,14 @@ final class AppEventPresenter
     public const REVIEWING = 'Our team is reviewing your requirements.';
 
     public const CANCELLED_BY_YOU = 'Cancelled at your request.';
+
+    /** Event cancellation asked for while bookings are active (digest § 10.3; mobile mock). */
+    public const CANCELLATION_REQUESTED = 'Cancellation requested. CatApp will review your bookings and the applicable terms with you.';
+
+    /** Automatic task opened by that request (`AppEventCommands::requestCancellation`). */
+    public const CANCELLATION_TASK = 'event-cancellation:';
+
+    public const RATE_EXPERIENCE = 'Rate your experience';
 
     /**
      * @param  list<array{attachment: Attachment, addedByType: string, addedById: string|null, serviceCategoryId: string|null}>|null  $links
@@ -92,11 +103,18 @@ final class AppEventPresenter
         ];
     }
 
-    /** § 6.3 `statusMessage`. Pending cancellation requests arrive with bookings (M3). */
+    /**
+     * § 6.3 `statusMessage`. Staff notes first; then an open customer
+     * cancellation request (M3: the event has active bookings, so staff
+     * review it — task `event-cancellation:{id}`).
+     */
     public static function statusMessage(Event $e): ?string
     {
         if ($e->customer_visible_notes !== null && trim($e->customer_visible_notes) !== '') {
             return $e->customer_visible_notes;
+        }
+        if ($e->isOpen() && self::cancellationRequested($e->id)) {
+            return self::CANCELLATION_REQUESTED;
         }
 
         return match (true) {
@@ -109,25 +127,35 @@ final class AppEventPresenter
     /**
      * `AppServiceRequest`. With a live acceptance (M2 spec § 7.6):
      * `acceptedProposalId` and "Accepted in {title} – awaiting confirmation.";
-     * `acceptedQuotationId` is retired (always null), `bookingId` arrives in M3.
+     * `acceptedQuotationId` is retired (always null). M3: `bookingId` = the
+     * service's booking that is not cancelled; once that booking is confirmed
+     * (or later), the message becomes "Booked with {partner}." (mobile mock).
      *
      * @param  array{proposalId: string, title: string}|null  $accepted  the service request's unreleased acceptance
      * @param  list<array<string, mixed>>  $invitations  partners invited for this service (`CustomerInvitations`)
+     * @param  array{id: string, status: string, partnerName: string}|null  $booking  the service's live booking
      * @return array<string, mixed>
      */
-    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null, array $invitations = []): array
+    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null, array $invitations = [], ?array $booking = null): array
     {
+        $status = $booking !== null ? BookingStatus::tryFrom($booking['status']) : null;
+        $message = match (true) {
+            $status !== null && $status !== BookingStatus::CancellationRequested && ! $status->isPending() && $status->isActive() => "Booked with {$booking['partnerName']}.",
+            $accepted !== null => "Accepted in {$accepted['title']} – awaiting confirmation.",
+            default => null,
+        };
+
         return [
             'id' => $sr->id,
             'eventId' => $sr->event_id,
             'serviceCategoryId' => $sr->service_category_id,
             'status' => $sr->status_customer,
             'answers' => JsonObject::out($sr->answers),
-            'statusMessage' => $accepted !== null ? "Accepted in {$accepted['title']} – awaiting confirmation." : null,
+            'statusMessage' => $message,
             'preferredPartnerId' => $sr->preferred_partner_id,
             'acceptedQuotationId' => null,
             'acceptedProposalId' => $accepted['proposalId'] ?? null,
-            'bookingId' => null,
+            'bookingId' => $booking['id'] ?? null,
             'alternativePartnerRequested' => $sr->alternative_partner_requested,
             'invitations' => $invitations,
             'createdAt' => $sr->created_at?->toIso8601ZuluString(),
@@ -147,8 +175,50 @@ final class AppEventPresenter
         $srs = $e->relationLoaded('serviceRequests') ? $e->serviceRequests : $e->serviceRequests()->get();
         $accepted = CustomerOffers::acceptedByServiceRequest($e->id);
         $invitations = CustomerInvitations::byServiceRequest($e->id);
+        $bookings = self::liveBookings($e->id);
 
-        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null, $invitations[$sr->id] ?? []))->all());
+        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null, $invitations[$sr->id] ?? [], $bookings[$sr->id] ?? null))->all());
+    }
+
+    /**
+     * The event's bookings that are not cancelled, by service request (at
+     * most one per service, partial unique; the newest wins otherwise).
+     *
+     * @return array<string, array{id: string, status: string, partnerName: string}>
+     */
+    public static function liveBookings(string $eventId): array
+    {
+        $rows = DB::table('bookings')
+            ->join('service_partners', 'service_partners.id', '=', 'bookings.partner_id')
+            ->where('bookings.event_id', $eventId)
+            ->where('bookings.status', '<>', BookingStatus::Cancelled->value)
+            ->orderBy('bookings.created_at')
+            ->orderBy('bookings.id')
+            ->get(['bookings.id', 'bookings.service_request_id', 'bookings.status', 'service_partners.business_name']);
+
+        $out = [];
+        foreach ($rows as $r) {
+            $out[(string) $r->service_request_id] = ['id' => (string) $r->id, 'status' => (string) $r->status, 'partnerName' => (string) $r->business_name];
+        }
+
+        return $out;
+    }
+
+    /** An open customer cancellation request for the event (task `event-cancellation:{id}`). */
+    public static function cancellationRequested(string $eventId): bool
+    {
+        return DB::table('tasks')->where('auto_key', self::CANCELLATION_TASK.$eventId)->whereIn('status', TaskStatus::openValues())->exists();
+    }
+
+    /** Completed bookings of the event that have no review yet ("Rate your experience"). */
+    public static function unreviewedCompletedBookings(string $eventId): int
+    {
+        return DB::table('bookings')
+            ->leftJoin('reviews', 'reviews.booking_id', '=', 'bookings.id')
+            ->where('bookings.event_id', $eventId)
+            ->where('bookings.status', BookingStatus::Completed->value)
+            ->whereNull('reviews.id')
+            ->count();
     }
 
     /**
@@ -173,6 +243,10 @@ final class AppEventPresenter
         $options = $e->is_draft ? 0 : CustomerOffers::availableOptionCount($e->id, BusinessDate::today());
         if ($options > 0 && array_filter($serviceRequests, fn (array $sr): bool => $sr['status'] === 'quotations_available') !== []) {
             $pending[] = $options === 1 ? 'Review 1 option' : "Review {$options} options";
+        }
+        // M3: no payment actions (user decision U4); one review prompt for completed, unreviewed bookings.
+        if (! $e->is_draft && self::unreviewedCompletedBookings($e->id) > 0) {
+            $pending[] = self::RATE_EXPERIENCE;
         }
 
         return [

@@ -43,6 +43,9 @@ it('never sends internal fields in any /app proposal response', function () {
     $responses[] = eventsApp($token, 'GET', "/events/{$s['event']->id}/proposals")->assertOk()->json();
 
     foreach ($responses as $body) {
+        // M3: an acceptance embeds `data.bookings` (the app partner snapshot carries
+        // partnerId); its own contract is tests/Feature/Bookings/App/ContractTest.
+        unset($body['data']['bookings']);
         $keys = proposalsTKeys($body);
         foreach (PROPOSALS_FORBIDDEN_APP_KEYS as $forbidden) {
             expect($keys)->not->toContain($forbidden);

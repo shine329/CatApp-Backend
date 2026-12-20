@@ -58,7 +58,7 @@ it('creates, updates and deletes an inspiration item', function () {
         ->assertJsonPath('data.published', false)
         ->assertJsonPath('data.version', 2);
 
-    $saved = AuditLog::query()->where('action', 'content.inspiration_saved')->orderBy('created_at')->get();
+    $saved = AuditLog::query()->where('action', 'content.inspiration_saved')->orderBy('created_at')->orderBy('id')->get(); // ULID breaks created_at ties
     expect($saved)->toHaveCount(2)
         ->and($saved[1]->after)->toEqual(['published' => false, 'featured' => true])
         ->and($saved[1]->entity_label)->toBe('Marigold mandap');

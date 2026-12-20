@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Sourcing\Http\Partner;
 
+use App\Modules\Bookings\Http\Partner\PartnerBookingPresenter;
+use App\Modules\Bookings\Integration\PartnerBookings;
 use App\Modules\Identity\Models\User;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Sourcing\Actions\SetOwnAvailability;
@@ -15,7 +17,11 @@ use Illuminate\Http\Request;
 /** The signed-in partner's own calendar (mock `ownAvailability` / `setOwnAvailability`, M2 spec § 4.3). */
 final class AvailabilityController
 {
-    /** `GET /partner/availability?from&to` → `{marks, bookings: [] (M3), dailyCapacity}`. */
+    /**
+     * `GET /partner/availability?from&to` → `{marks, bookings, dailyCapacity}`;
+     * `bookings` = the partner's active bookings dated in the range, as
+     * partner `BookingRow`s (M3 spec § 4.2).
+     */
     public function show(Request $request): JsonResponse
     {
         $partner = self::partner($request);
@@ -23,7 +29,7 @@ final class AvailabilityController
 
         return ApiResponse::data([
             'marks' => AvailabilityRange::marks($partner->id, $from, $to),
-            'bookings' => [],
+            'bookings' => PartnerBookingPresenter::rows(PartnerBookings::inRange($partner->id, $from, $to)),
             'dailyCapacity' => $partner->daily_capacity,
         ]);
     }

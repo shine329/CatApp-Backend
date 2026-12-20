@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Sourcing\Support;
 
+use App\Modules\Bookings\Integration\PartnerRatings;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -15,13 +16,16 @@ use Illuminate\Support\Facades\DB;
  *   - `responseRate`: round(responded / requests · 100), null without requests;
  *   - `avgResponseHours`: mean of (responded_at − sent_at) in hours, 1 decimal;
  *   - `quotes`: quotations with at least one submitted version;
- *   - `rating`: the partner's M1 rating; `completed`: bookings arrive in M3 (0).
+ *   - `rating` / `reviewCount`: `PartnerRatings` (mean of verified reviews,
+ *     else the rating stored on the partner);
+ *   - `bookings`: bookings not cancelled; `completed`; `cancelled`; `active`
+ *     (not cancelled or completed) — M3.
  *
- * Frozen signature (spec § 11.2); `forMany()` serves lists in two queries.
+ * Frozen signature (spec § 11.2); `forMany()` serves lists in a fixed number of queries.
  */
 final class PartnerStats
 {
-    /** @return array{requests: int, quotes: int, responseRate: int|null, avgResponseHours: float|null, rating: float|null, completed: int} */
+    /** @return array{requests: int, quotes: int, responseRate: int|null, avgResponseHours: float|null, rating: float|null, reviewCount: int, bookings: int, completed: int, cancelled: int, active: int} */
     public static function for(string $partnerId): array
     {
         return self::forMany([$partnerId])[$partnerId];
@@ -29,7 +33,7 @@ final class PartnerStats
 
     /**
      * @param  list<string>  $partnerIds
-     * @return array<string, array{requests: int, quotes: int, responseRate: int|null, avgResponseHours: float|null, rating: float|null, completed: int}>
+     * @return array<string, array{requests: int, quotes: int, responseRate: int|null, avgResponseHours: float|null, rating: float|null, reviewCount: int, bookings: int, completed: int, cancelled: int, active: int}>
      */
     public static function forMany(array $partnerIds): array
     {
@@ -69,20 +73,31 @@ final class PartnerStats
             ->map(fn ($n): int => (int) $n)
             ->all();
 
-        $ratings = DB::table('service_partners')->whereIn('id', $partnerIds)->pluck('rating_avg', 'id');
+        $ratings = PartnerRatings::forMany($partnerIds);
+        $bookings = DB::table('bookings')->whereIn('partner_id', $partnerIds)
+            ->groupBy('partner_id', 'status')->selectRaw('partner_id, status, count(*) as n')->get();
+        /** @var array<string, array<string, int>> $byStatus */
+        $byStatus = [];
+        foreach ($bookings as $b) {
+            $byStatus[(string) $b->partner_id][(string) $b->status] = (int) $b->n;
+        }
 
         $out = [];
         foreach ($partnerIds as $pid) {
-            $rating = $ratings->get($pid);
             $n = $requests[$pid] ?? 0;
             $h = $hours[$pid] ?? [];
+            $counts = $byStatus[$pid] ?? [];
             $out[$pid] = [
                 'requests' => $n,
                 'quotes' => $quotes[$pid] ?? 0,
                 'responseRate' => $n > 0 ? (int) round(($responded[$pid] ?? 0) / $n * 100) : null,
                 'avgResponseHours' => $h !== [] ? round(array_sum($h) / count($h), 1) : null,
-                'rating' => $rating !== null ? (float) $rating : null,
-                'completed' => 0,
+                'rating' => $ratings[$pid]['rating'],
+                'reviewCount' => $ratings[$pid]['reviewCount'],
+                'bookings' => array_sum($counts) - ($counts['cancelled'] ?? 0),
+                'completed' => $counts['completed'] ?? 0,
+                'cancelled' => $counts['cancelled'] ?? 0,
+                'active' => array_sum($counts) - ($counts['cancelled'] ?? 0) - ($counts['completed'] ?? 0),
             ];
         }
 

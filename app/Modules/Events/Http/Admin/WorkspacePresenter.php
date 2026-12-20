@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Modules\Events\Http\Admin;
 
+use App\Modules\Bookings\Domain\BookingStatus;
+use App\Modules\Bookings\Http\Admin\BookingPresenter;
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Catalog\Http\Admin\EventCategoryResource;
 use App\Modules\Customers\Http\Admin\UserRef;
 use App\Modules\Events\Domain\BusinessDate;
@@ -19,9 +22,10 @@ use App\Modules\Quotations\Support\QuotationSummaries;
 /**
  * Console `EventWorkspace` (spec § 6.5, mock `getEventWorkspace`).
  * Quotations (submitted only, never partner drafts), proposals and customer
- * decisions come from the M2 modules (spec § 7.6); bookings, payments and
- * conversations are empty until M3–M4; `financial` (zeros) only with
- * `internal.finance.view`;
+ * decisions come from the M2 modules (spec § 7.6); bookings are the M3
+ * staff rows (`BookingPresenter::rows`); payments and conversations stay
+ * empty (no payments in M3, decision U1; conversations M4); `financial` only
+ * with `internal.finance.view`;
  * customer phone/email only with `customers.contact.view`.
  */
 final class WorkspacePresenter
@@ -35,6 +39,7 @@ final class WorkspacePresenter
     {
         $event->load(['customer', 'category.recommendedServices', 'executive', 'createdByStaff', 'serviceRequests']);
         $graph = EventGraphs::of($event);
+        $bookings = Booking::query()->where('event_id', $event->id)->orderBy('created_at')->orderBy('reference')->get();
         $next = NextAction::for($graph, $event->status_internal, BusinessDate::today());
 
         $seeContact = $viewer->hasAnyPermission('customers.contact.view');
@@ -63,7 +68,7 @@ final class WorkspacePresenter
             'quotations' => QuotationSummaries::forEvent($event->id),
             'proposals' => ProposalSummaries::forEvent($event->id, $viewer),
             'decisions' => ProposalSummaries::decisionsForEvent($event->id),
-            'bookings' => [],
+            'bookings' => BookingPresenter::rows($bookings, $viewer),
             'payments' => [],
             'tasks' => array_values(Task::query()->where('event_id', $event->id)->orderByDesc('created_at')->orderByDesc('id')->get()
                 ->map(fn (Task $t): array => $t->toConsole())->all()),
@@ -71,9 +76,7 @@ final class WorkspacePresenter
             'activity' => array_values(ActivityEntry::query()->where('event_id', $event->id)
                 ->orderByDesc('created_at')->orderByDesc('id')->limit(self::ACTIVITY_LIMIT)->get()
                 ->map(fn (ActivityEntry $a): array => $a->toConsole())->all()),
-            'financial' => $seeFinance ? [
-                'bookedValue' => 0, 'partnerPayable' => 0, 'expectedRevenue' => 0, 'received' => 0, 'outstanding' => 0, 'refunds' => 0,
-            ] : null,
+            'financial' => $seeFinance ? self::financial($bookings) : null,
             'updatedAt' => $event->updated_at?->toIso8601ZuluString(),
             'version' => $event->version,
             'permissions' => [
@@ -96,5 +99,30 @@ final class WorkspacePresenter
             fn (mixed $v, string $key): bool => $v !== null || ! in_array($key, self::OMIT_WHEN_NULL, true),
             ARRAY_FILTER_USE_BOTH,
         );
+    }
+
+    /**
+     * Console `FinancialSummary` without payments (M3 decision U1): booked
+     * value, partner payable and expected revenue (margin) of the bookings not
+     * cancelled; `received`, `outstanding` and `refunds` stay 0 because
+     * payments are handled outside CatApp.
+     *
+     * @param  iterable<Booking>  $bookings
+     * @return array{bookedValue: int, partnerPayable: int, expectedRevenue: int, received: int, outstanding: int, refunds: int}
+     */
+    private static function financial(iterable $bookings): array
+    {
+        $booked = 0;
+        $payable = 0;
+        $margin = 0;
+        foreach ($bookings as $b) {
+            if ($b->status !== BookingStatus::Cancelled) {
+                $booked += $b->agreed_amount;
+                $payable += $b->partner_payable;
+                $margin += $b->margin;
+            }
+        }
+
+        return ['bookedValue' => $booked, 'partnerPayable' => $payable, 'expectedRevenue' => $margin, 'received' => 0, 'outstanding' => 0, 'refunds' => 0];
     }
 }

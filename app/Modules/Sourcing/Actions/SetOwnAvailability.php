@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Sourcing\Actions;
 
 use App\Modules\Audit\Audit;
+use App\Modules\Bookings\Integration\PartnerBookings;
 use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
@@ -18,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  * `PUT /partner/availability/{date}` `{kind, note?, capacity?}` (mock
  * `setOwnAvailability`, M2 spec § 4.3). The partner's mark for the date is
  * replaced; `available` removes it. Dates before today (IST) are refused
- * (addition). Blocking a date with bookings → 409 and a capacity below the
- * day's bookings → 422; bookings arrive in M3, so the count is 0 here.
+ * (addition). Blocking a date with active bookings (not cancelled or
+ * completed) → 409 and a capacity below the day's bookings → 422 (M3).
  * Audit `partner.availability_changed` (entity partner).
  */
 final class SetOwnAvailability
@@ -90,9 +91,9 @@ final class SetOwnAvailability
         });
     }
 
-    /** Bookings of the partner holding the date (M3; none in M2). */
+    /** Active (not cancelled or completed) bookings of the partner on the date (M3 spec § 4.2). */
     public static function bookingsOn(string $partnerId, string $date): int
     {
-        return 0;
+        return PartnerBookings::countOnDate($partnerId, $date);
     }
 }

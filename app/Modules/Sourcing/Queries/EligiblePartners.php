@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Sourcing\Queries;
 
+use App\Modules\Bookings\Integration\PartnerBookings;
 use App\Modules\Events\Domain\Eligibility;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\EventCoordinates;
@@ -21,7 +22,7 @@ use Illuminate\Support\Facades\DB;
  * `GET /admin/service-requests/{id}/eligible-partners` (mock `eligibleFor`,
  * M2 spec § 4.2): every partner offering the service (any status),
  * evaluated with the M1 eligibility rules for the event's city and date
- * (bookings arrive in M3). Sorted eligible first, then `distanceKm`
+ * (minus the partner's bookings holding that date, M3). Sorted eligible first, then `distanceKm`
  * ascending (null last), then rating descending (no rating = 0); ties keep
  * the partners' creation order.
  */
@@ -55,9 +56,10 @@ final class EligiblePartners
             ->whereNotIn('status', InvitationStatus::closedValues())
             ->pluck('partner_id')->map(fn ($id): string => (string) $id)->all();
         $stats = PartnerStats::forMany(array_values(array_map(strval(...), $candidates->modelKeys())));
+        $taken = $date === null ? [] : PartnerBookings::capacityOnDate(array_values(array_map(strval(...), $candidates->modelKeys())), $date);
 
         $rows = [];
-        foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, point: EventCoordinates::point($event)) as $i => $r) {
+        foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, $taken, EventCoordinates::point($event)) as $i => $r) {
             $p = $r['partner'];
             $rows[] = [
                 'row' => [

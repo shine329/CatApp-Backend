@@ -18,9 +18,8 @@ use Illuminate\Support\Facades\DB;
  *                  derivation only looks at submitted/under_review/approved);
  *   - proposals:   `{status, reference, publishedServiceRequestIds}` from the
  *                  published version (`[]` when never published);
- *   - bookings:    one `{serviceRequestId, status: 'confirmation_pending'}` per
- *                  `accepted_lines` row not released and not yet a booking (M3
- *                  adds real bookings).
+ *   - bookings:    `{serviceRequestId, status}` of every booking of the event
+ *                  (M3; cancelled ones included, the derivation skips them).
  *
  * The derivation itself (`StatusDerivation`, `NextAction`) is unchanged. For a
  * page of events, load the M2 facts once with `sourcingFacts()` and pass each
@@ -71,7 +70,7 @@ final class EventGraphs
     }
 
     /**
-     * The M2 facts of several events in four queries. Every requested id has
+     * The M2/M3 facts of several events in four queries. Every requested id has
      * an entry (empty lists when the event has no M2 rows).
      *
      * @param  list<string>  $eventIds
@@ -131,16 +130,14 @@ final class EventGraphs
             ];
         }
 
-        $lines = DB::table('accepted_lines')
+        $bookings = DB::table('bookings')
             ->whereIn('event_id', $eventIds)
-            ->whereNull('released_at')
-            ->whereNull('booking_id')
             ->orderBy('created_at')->orderBy('id')
-            ->get(['event_id', 'service_request_id']);
-        foreach ($lines as $l) {
-            $book[(string) $l->event_id][] = [
-                'serviceRequestId' => (string) $l->service_request_id,
-                'status' => 'confirmation_pending',
+            ->get(['event_id', 'service_request_id', 'status']);
+        foreach ($bookings as $b) {
+            $book[(string) $b->event_id][] = [
+                'serviceRequestId' => (string) $b->service_request_id,
+                'status' => (string) $b->status,
             ];
         }
 

@@ -5,16 +5,21 @@ declare(strict_types=1);
 namespace App\Modules\Events\Actions\App;
 
 use App\Modules\Audit\Audit;
+use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Actions\Admin\CancelEvent;
 use App\Modules\Events\Domain\BusinessDate;
+use App\Modules\Events\Domain\Priority;
+use App\Modules\Events\Http\App\AppEventPresenter;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\ActivityActor;
 use App\Modules\Events\Support\AppEventAccess;
+use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventActivity;
 use App\Modules\Events\Support\EventAttachments;
 use App\Modules\Events\Support\Outbox;
 use App\Modules\Identity\Models\CustomerAccount;
+use App\Modules\Identity\Support\PermissionHolders;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -165,9 +170,67 @@ final class AppEventCommands
             if (! $event->isOpen()) {
                 throw Errors::conflict(self::NOT_CANCELLABLE);
             }
-            // No bookings exist before M3, so the event is cancelled now (spec § 6.6):
-            // open invitations are withdrawn and accepted lines released (M2 § 7.6).
-            $this->cancel->byCustomer($event, $reason, $this->access->owner($account));
+            $customer = $this->access->owner($account);
+            if (CancelEvent::openBookings($event->id) === 0) {
+                // Nothing booked: the event is cancelled now (spec § 6.6); open
+                // invitations are withdrawn and accepted lines released (M2 § 7.6).
+                $this->cancel->byCustomer($event, $reason, $customer);
+
+                return;
+            }
+            $this->requestWithBookings($event, $reason, $customer, $account);
         });
+    }
+
+    /**
+     * Event cancellation asked for while bookings are active (M3, digest
+     * § 10.3, mobile mock `requestEventCancellation`): no booking changes;
+     * staff review the bookings and their terms with the customer. Opens task
+     * `event-cancellation:{eventId}` "Customer asked to cancel {event}" (the
+     * executive, else the first `events.cancel` holder; high, 24 h), records
+     * customer-visible activity "Event cancellation requested" (the reason),
+     * audits `event.cancellation_requested` and notifies the executive and
+     * `events.assign` holders. The event's `statusMessage` becomes
+     * "Cancellation requested. CatApp will review your bookings and the
+     * applicable terms with you." while the task is open. Asking again while
+     * it is open changes nothing.
+     */
+    private function requestWithBookings(Event $event, string $reason, Customer $customer, CustomerAccount $account): void
+    {
+        $key = AppEventPresenter::CANCELLATION_TASK.$event->id;
+        if (AppEventPresenter::cancellationRequested($event->id)) {
+            return;
+        }
+
+        $assignee = $event->assigned_executive_id ?? PermissionHolders::activeInternalUserIds('events.cancel')[0] ?? null;
+        app(AutoTasks::class)->open(
+            $key,
+            mb_substr("Customer asked to cancel {$event->label()}", 0, 255),
+            $reason,
+            $event->id,
+            ['type' => 'event', 'id' => $event->id, 'label' => $event->reference],
+            $assignee,
+            Priority::High,
+            24,
+        );
+        $event->last_activity_at = Carbon::now();
+        $event->save();
+        EventActivity::record($event->id, 'event', $event->id, 'Event cancellation requested', $reason, ActivityActor::customer($customer), internal: false);
+        $audit = Audit::record('event.cancellation_requested', $event, after: ['reason' => $reason, 'openBookings' => CancelEvent::openBookings($event->id)], actor: $account, entityLabel: $event->label());
+
+        $recipients = PermissionHolders::activeInternalUserIds('events.assign');
+        if ($event->assigned_executive_id !== null) {
+            array_unshift($recipients, $event->assigned_executive_id);
+        }
+        Outbox::toUsers(
+            Outbox::EVENT_CANCELLATION_REQUESTED,
+            array_values(array_unique($recipients)),
+            "Customer asked to cancel {$event->label()}",
+            $reason,
+            "/app/events/{$event->id}",
+            "customer-cancel-request:{$event->id}:{$audit->id}",
+            null,
+            ['eventId' => $event->id],
+        );
     }
 }

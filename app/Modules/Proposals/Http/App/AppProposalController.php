@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Proposals\Http\App;
 
+use App\Modules\Bookings\Http\App\AppBookingPresenter;
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\AppEventAccess;
@@ -117,9 +119,15 @@ final class AppProposalController
         ));
         $p->refresh();
 
+        // M3: an acceptance creates one booking per accepted line (same transaction); additive.
+        $bookings = $decision->kind->isAcceptance()
+            ? Booking::query()->where('decision_id', $decision->id)->orderBy('reference')->get()
+            : [];
+
         return ApiResponse::data([
             'proposal' => $this->present($p),
             'decision' => AppProposalPresenter::decision($decision),
+            'bookings' => AppBookingPresenter::bookings($bookings),
         ]);
     }
 

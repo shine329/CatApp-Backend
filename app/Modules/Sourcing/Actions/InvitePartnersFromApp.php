@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Sourcing\Actions;
 
 use App\Modules\Audit\Audit;
+use App\Modules\Bookings\Integration\PartnerBookings;
 use App\Modules\Events\Domain\Eligibility;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
@@ -99,7 +100,7 @@ final class InvitePartnersFromApp
             $date = $event->dateString();
             $availability = $date === null ? new Collection : PartnerAvailability::query()
                 ->whereIn('partner_id', $ids)->whereDate('date', $date)->get();
-            $results = Eligibility::evaluate($sr->service_category_id, $event->location, $date, $partners, $availability, point: EventCoordinates::point($event));
+            $results = Eligibility::evaluate($sr->service_category_id, $event->location, $date, $partners, $availability, $date === null ? [] : PartnerBookings::capacityOnDate($ids, $date), EventCoordinates::point($event));
 
             $service = CatalogNames::service($sr->service_category_id);
             $latestRevision = InvitationAccess::latestRevision($sr->id);

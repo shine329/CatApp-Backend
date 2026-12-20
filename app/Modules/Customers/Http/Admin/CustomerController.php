@@ -54,7 +54,7 @@ final class CustomerController
             'executive' => UserRef::of($customer->executive),
             'events' => $events->eventRows($customer, $viewer),
             'quotations' => [],
-            'bookings' => [],
+            'bookings' => $events->bookingRows($customer, $viewer),
             'payments' => [],
             'tickets' => [],
             'conversations' => [],

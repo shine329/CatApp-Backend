@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Modules\Bookings\Models\Booking;
+use App\Modules\Bookings\Models\BookingChangeRequest;
+use App\Modules\Bookings\Models\Review;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Identity\Models\CustomerAccount;
 use App\Modules\Identity\Models\PersonalAccessToken;
@@ -74,6 +77,10 @@ final class AppServiceProvider extends ServiceProvider
             'commission_rule' => CommissionRule::class,
             'proposal' => Proposal::class,
             'customer_decision' => CustomerDecision::class,
+            // M3 (Bookings).
+            'booking' => Booking::class,
+            'booking_change_request' => BookingChangeRequest::class,
+            'review' => Review::class,
         ]);
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);

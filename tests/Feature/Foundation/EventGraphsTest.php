@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Modules\Bookings\Actions\BackfillBookings;
+use App\Modules\Bookings\Domain\BookingStatus;
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\EventStatus;
 use App\Modules\Events\Domain\NextAction;
@@ -12,7 +15,6 @@ use App\Modules\Proposals\Domain\ProposalStatus;
 use App\Modules\Proposals\Models\AcceptedLine;
 use App\Modules\Sourcing\Domain\InvitationStatus;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Str;
 
 /*
  * WP0: `EventGraphs::of` feeds the M2 rows into the unchanged derivation
@@ -75,16 +77,18 @@ it('walks the event from verified to booking confirmation pending', function () 
     expect($s['event'])->toBe(EventStatus::AwaitingCustomerDecision)
         ->and($s['app'])->toBe('awaiting_customer_decision');
 
-    // Partial acceptance (catering only): pseudo-booking → booking confirmation pending.
+    // Partial acceptance (catering only): the M3 booking → booking confirmation pending.
     proposalsAccepted($proposal, ['line-1'], ['line-1:o1']);
+    app(BackfillBookings::class)->run();
     $s = foundationStatuses($event);
     expect($s['event'])->toBe(EventStatus::BookingConfirmationPending)
         ->and($s['app'])->toBe('booking_confirmation_pending')
         ->and($s['srs'])->toBe([ServiceRequestStatus::AcceptedPendingConfirmation, ServiceRequestStatus::ProposalPublished])
         ->and($s['srApp'][0])->toBe('accepted_pending_confirmation');
 
-    // Releasing the acceptance (e.g. service cancelled) removes the pseudo-booking.
-    AcceptedLine::query()->sole()->forceFill(['released_at' => Carbon::now(), 'released_reason' => 'Service cancelled'])->save();
+    // Cancelling the booking (and releasing its line) leaves the service open again.
+    bookingsAt(Booking::query()->sole(), BookingStatus::Cancelled);
+    AcceptedLine::query()->sole()->forceFill(['released_at' => Carbon::now(), 'released_reason' => 'booking_cancelled'])->save();
     $s = foundationStatuses($event);
     expect($s['srs'][0])->toBe(ServiceRequestStatus::ProposalPublished)
         // Console event-status.ts: a partially_accepted proposal is not LIVE at event level.
@@ -99,6 +103,7 @@ it('fills the graph facts in the shapes the derivation expects', function () {
     ['event' => $event, 'proposal' => $proposal, 'invitations' => $invs] = sourcingScenario(['catering']);
     $sr = sourcingServiceRequest($event, 'catering');
     proposalsAccepted($proposal);
+    app(BackfillBookings::class)->run();
 
     $g = EventGraphs::of($event->refresh(), $event->serviceRequests);
     expect($g->invitations)->toBe([['serviceRequestId' => $sr->id, 'status' => 'quoted', 'deadline' => $invs['catering']->deadline?->toIso8601ZuluString()]])
@@ -106,9 +111,9 @@ it('fills the graph facts in the shapes the derivation expects', function () {
         ->and($g->proposals)->toBe([['status' => 'accepted', 'reference' => $proposal->reference, 'publishedServiceRequestIds' => [$sr->id]]])
         ->and($g->bookings)->toBe([['serviceRequestId' => $sr->id, 'status' => 'confirmation_pending']]);
 
-    // M3 materialises the booking → the pseudo-booking disappears.
-    AcceptedLine::query()->sole()->forceFill(['booking_id' => (string) Str::ulid()])->save();
-    expect(EventGraphs::of($event->refresh(), $event->serviceRequests)->bookings)->toBe([]);
+    // Every booking status is a fact, cancelled ones included.
+    bookingsAt(Booking::query()->sole(), BookingStatus::Cancelled);
+    expect(EventGraphs::of($event->refresh(), $event->serviceRequests)->bookings)->toBe([['serviceRequestId' => $sr->id, 'status' => 'cancelled']]);
 });
 
 it('batch-loads the M2 facts of several events', function () {

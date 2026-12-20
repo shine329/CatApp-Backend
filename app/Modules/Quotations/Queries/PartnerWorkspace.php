@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Quotations\Queries;
 
+use App\Modules\Bookings\Http\Partner\PartnerBookingPresenter;
+use App\Modules\Bookings\Http\Partner\PartnerBookingQuery;
 use App\Modules\Partners\Http\Partner\OwnProfileResource;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Quotations\Domain\QuotationStatus;
@@ -78,8 +80,11 @@ final class PartnerWorkspace
     }
 
     /**
-     * `GET /partner/overview` — `PartnerOverview`; bookings, messages and
-     * settlements arrive in M3/M4 (0 / []).
+     * `GET /partner/overview` — `PartnerOverview`. Bookings are live (M3):
+     * `upcomingBookings` counts the partner's upcoming bookings (as
+     * `/partner/bookings?filter=upcoming`) and `upcoming` lists the first five
+     * as partner `BookingRow`s. Messages arrive in M4 (0); settlements are not
+     * built (M3 decision U2), so `outstandingSettlement` stays 0.
      *
      * @return array<string, mixed>
      */
@@ -87,6 +92,7 @@ final class PartnerWorkspace
     {
         $invitations = QuotationRequest::query()->where('partner_id', $partner->id);
         $quotations = Quotation::query()->where('partner_id', $partner->id);
+        $upcoming = PartnerBookingQuery::for($partner->id, 'upcoming');
 
         return [
             'partner' => (new OwnProfileResource($partner))->resolve(request()),
@@ -95,11 +101,11 @@ final class PartnerWorkspace
                 'awaitingResponse' => (clone $invitations)->whereIn('status', InvitationStatus::openValues())->count(),
                 'underReview' => (clone $quotations)->whereIn('status', QuotationStatus::openValues())->count(),
                 'revisionRequested' => (clone $quotations)->where('status', QuotationStatus::RevisionRequested->value)->count(),
-                'upcomingBookings' => 0,
+                'upcomingBookings' => (clone $upcoming)->reorder()->count(),
                 'unreadMessages' => 0,
             ],
             'outstandingSettlement' => 0,
-            'upcoming' => [],
+            'upcoming' => PartnerBookingPresenter::rows((clone $upcoming)->limit(5)->get()),
             'recentRequests' => PartnerRequestViews::many(
                 (clone $invitations)->orderByDesc('sent_at')->orderByDesc('id')->limit(5)->get(),
             ),

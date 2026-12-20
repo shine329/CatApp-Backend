@@ -1,5 +1,6 @@
 <?php
 
+use App\Modules\Bookings\BookingsServiceProvider;
 use App\Modules\Customers\CustomersServiceProvider;
 use App\Modules\Events\EventsServiceProvider;
 use App\Modules\Identity\IdentityServiceProvider;
@@ -18,4 +19,5 @@ return [
     SourcingServiceProvider::class,
     QuotationsServiceProvider::class,
     ProposalsServiceProvider::class,
+    BookingsServiceProvider::class,
 ];

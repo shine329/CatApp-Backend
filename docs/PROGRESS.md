@@ -7,8 +7,8 @@ Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
 | **M0 — Foundations** | **Done (14 Dec 2026)**; Docker Compose not yet run (see below) |
 | **M1 — Catalogue & events** | **Done (15 Dec 2026)** |
 | Client integration (console + mobile app) | **Done (16 Dec 2026)** for M1 screens |
-| **M2 — Sourcing & offers** | **Done (17 Dec 2026)**, backend only; clients not yet connected |
-| M3 — Bookings & money | Not started |
+| **M2 — Sourcing & offers** | **Done (17 Dec 2026)**, console and app connected and clicked through live on a local backend |
+| **M3 — Bookings** | **Done (20 Dec 2026)**, backend only; no money features by decision (see below); clients not yet connected |
 | M4 — Comms & notifications | Not started |
 | M5 — Insights & hardening | Not started |
 
@@ -155,8 +155,72 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 
 ### Not built yet
 
-- Console and mobile app are not yet connected to the M2 endpoints (the app still shows empty quotations).
 - Bookings, payments, invoices, settlements and refunds come in M3. Notification delivery for the outbox events M2 writes comes in M4.
+
+### Client integration for M2 (17 Dec 2026)
+
+- **Console** (`catapp-admin`, API mode): every M2 call was checked against the routes and presenters.
+  - Draft saves for partner quotations, proposals and commission rules now send `If-Unmodified-Since-Version`.
+  - A recorded acceptance shows "Acceptance recorded; bookings are created in a later release".
+  - In API mode the console hides the simulated-decision controls and the "Customer app" channel.
+  - Auto-approved proposals show "Approved automatically".
+  - The proposal builder no longer fails on the bookings list, which returns 404 until M3.
+  - Checks: `ng build` passes for both `development` and `development-api`.
+- **Mobile app** (`CatApp`, API mode): each `AppProposal` is shown as one `ConsolidatedProposal` per package.
+  - Fields: id `{proposalId}~{packageId}`, `groupId` set to the proposal id, `validUntil` at the end of that day in IST, and extras shown with `priceWithTax`.
+  - Status: the snake_case codes are mapped, and the other packages of an accepted proposal show as not selected.
+  - Actions: accept and partial acceptance send `packageId`, `lineIds` and `optionalIds`. Decline and request-change use the decision endpoint.
+  - Accepting returns no bookings until M3, so the app says the acceptance was recorded.
+  - Checks: `flutter analyze` is clean and `flutter test` passes 98. The adapter was also run on real JSON from `EndToEndTest`: totals, status, accepted lines and the IST deadline all match.
+- **Live click-through (17 Dec 2026, local backend + console on :4360 + app repositories over HTTP):**
+  - Steps covered:
+    - The app signs in with an OTP, then submits a Kochi wedding needing catering (EVT-2026-0007).
+    - Staff assign an executive and verify the requirements. The eligible partners list shows the caterer, and staff invite them.
+    - The partner accepts, saves a draft (autosave PUT with version: 200) and submits ₹1,06,200.
+    - Staff approve. The 10% rule gives ₹1,16,820, and staff confirm that price.
+    - A proposal is created, edited (draft PUT with version: 200), auto-approved ("Approved automatically") and published.
+    - The app lists the one package (advance ₹35,046, valid to 31 Dec IST), opens it and accepts. The event becomes `bookingConfirmationPending`.
+    - The console's Customer decision tab shows "Accepted · Mobile app".
+  - Two console bugs were found and fixed:
+    - The partner overview stayed on its skeleton because `/partner/bookings` returns 404 until M3. It now treats bookings as empty.
+    - The quotation review crashed (`toFixed` of undefined) when the API omitted the partner's `rating`. That also left the approve dialog empty. Rating and response rate are now optional, and the response rate is shown as the percent the API sends, no longer ×100.
+- **Known gaps:**
+  - The app can't select optional extras yet.
+  - An offer being revised still shows Accept, and the backend's 409 message explains it.
+  - Decline applies to the whole proposal, and the dialog says so.
+  - Collaborators can't request changes, because decisions are owner-only.
+
+## M3 — Bookings (20 Dec 2026)
+
+### Owner decisions (20 Dec 2026)
+
+- **No money in the system.** Payments are not taken through CatApp: no payment schedule, proofs, receipts, invoices, partner settlements, commission ledger or refunds. Customers and partners are paid outside the system. (BACKEND_DESIGN §§ 6.5 money tables and § 10 are deferred; the `payments.*`, `invoices.*`, `settlements.*`, `refunds.*` permission keys stay defined but unused.)
+- A booking is confirmed by staff after the partner confirms availability; there is no advance step (`customer_payment_pending` is gone).
+- Customer change and cancellation requests are reviewed by staff, who reply to the customer.
+- A partner who doesn't answer gets a task and reminder only; nothing escalates automatically.
+- The app hides its payment screens; bookings always return `payments: []`.
+
+### Built
+
+- New module `app/Modules/Bookings`: tables `bookings`, `booking_revisions` (append-only), `booking_change_requests` (one open per booking), `reviews` (one per booking).
+- Accepting a proposal creates one booking per accepted line (`BKG-YYYY-NNNN`) in the same transaction; existing M2 accepted lines are converted by the `2026_12_20_100090` backfill migration, and their `confirm-booking` tasks are re-keyed to the booking.
+- **Staff (`/admin`)**: list and detail; ask partner, record partner answer, confirm (capacity conflict needs an override reason), status (preparation, in progress, completed, disputed), reschedule, replace partner, scope change, cancellation request and decision (approval releases the accepted line), feedback; change-request list, start review, decision. `partnerPayable` and `margin` only with `internal.finance.view`. `If-Unmodified-Since-Version` is required on every booking write.
+- **Partner (`/partner`)**: bookings list (upcoming/past/all) and redacted detail, confirm availability, progress and completion report, schedule-change request; availability refuses blocking a day or lowering capacity below its bookings and lists bookings; overview shows upcoming bookings. Partners never see the customer, the margin or (before confirmation) the exact location.
+- **Customer (`/app`)**: event bookings, booking detail, change and cancellation requests, review (get and create/update; a customer review replaces staff feedback). The decision response adds `bookings[]`. No partner phone. Event cancellation with active bookings opens a staff task instead of cancelling.
+- Event, customer and partner pages carry real bookings; partner ratings come from reviews; eligibility counts each partner's capacity-holding bookings.
+- Customer outbox rows: `bookingConfirmed`, `bookingChanged`, `serviceCompleted`, `reviewRequest` (delivery in M4).
+- Spec, rules digest and decisions: the M3_SPEC / M3_RULES_DIGEST notes used for the build (shared session notes, not in the repo).
+
+### Verified (20 Dec 2026)
+
+- Pest `--parallel`: 791 passed. PHPStan (whole project): no errors. Pint: clean. `openapi.yaml` (`0.4.0-m3`) lints with Redocly: 0 errors, and every `api/v1` route is documented.
+
+### Not built yet
+
+- Console and mobile app are not yet connected to the M3 endpoints (console: booking pages, change-request review; app: bookings, change requests, reviews, hiding payment screens).
+- No conversation messages for change requests (messaging is M4); requests show as staff tasks, notifications and activity.
+- No `review_photo` upload purpose yet; review photos accept the customer's own customer-visible uploads.
+- No support phone setting, so the partner's coordinator shows a name only.
 
 ## Opt-in: Super Admin without MFA (16 Dec 2026)
 

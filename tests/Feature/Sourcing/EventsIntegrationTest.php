@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Modules\Bookings\Actions\BackfillBookings;
+use App\Modules\Bookings\Domain\BookingStatus;
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Events\Domain\EventStatus;
 use App\Modules\Events\Domain\TaskStatus;
 use App\Modules\Events\Models\Event;
@@ -42,11 +45,12 @@ it('withdraws open invitations silently when staff cancel the event', function (
 it('lets an event with an accepted proposal be cancelled (acceptances are released, not blocking)', function () {
     $app = sourcingAppCustomer();
     ['event' => $event, 'proposal' => $proposal] = sourcingScenario(['catering'], true, ['customer' => $app['customer']]);
+    // M2-style acceptance rows only (no M3 booking): nothing blocks the cancellation.
     proposalsAccepted($proposal);
-    expect(Event::query()->findOrFail($event->id)->status_internal)->toBe(EventStatus::BookingConfirmationPending);
 
     eventsApp($app['token'], 'POST', "/events/{$event->id}/cancellation-request", ['reason' => 'Plans changed'])->assertNoContent();
-    expect(Event::query()->findOrFail($event->id)->cancelled_at)->not->toBeNull();
+    expect(Event::query()->findOrFail($event->id)->cancelled_at)->not->toBeNull()
+        ->and(DB::table('accepted_lines')->whereNull('released_at')->count())->toBe(0);
 });
 
 it('withdraws and notifies invited partners when a service is cancelled', function () {
@@ -219,15 +223,22 @@ it('shows respondable options, the accepted proposal and releases it when the se
         ->and($summary['pendingActions'])->toBe(['Review 1 option']);
 
     proposalsAccepted($proposal);
+    app(BackfillBookings::class)->run();
     $title = $proposal->publishedVersion()?->customer_snapshot['title'];
     $srs = eventsApp($app['token'], 'GET', "/events/{$event->id}/service-requests")->assertOk()->json('data');
     expect($srs[0])->toMatchArray([
         'status' => 'accepted_pending_confirmation',
         'acceptedProposalId' => $proposal->id,
         'acceptedQuotationId' => null,
-        'bookingId' => null,
+        'bookingId' => Booking::query()->sole()->id,
         'statusMessage' => "Accepted in {$title} – awaiting confirmation.",
     ]);
+
+    // M3: a live booking blocks the service cancellation; a cancelled one releases the line.
+    $this->actingAs($event->executive, 'staff')
+        ->postJson("/api/v1/admin/service-requests/{$sr->id}/cancel", ['reason' => 'Customer arranges food'])
+        ->assertStatus(409);
+    bookingsAt(Booking::query()->sole(), BookingStatus::Cancelled);
 
     $this->actingAs($event->executive, 'staff')
         ->postJson("/api/v1/admin/service-requests/{$sr->id}/cancel", ['reason' => 'Customer arranges food'])

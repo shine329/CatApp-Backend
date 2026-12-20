@@ -26,10 +26,10 @@ use Illuminate\Support\Facades\DB;
  *
  *   - staff: `POST /admin/events/{id}/cancel` (`events.cancel`);
  *   - customer: the immediate branch of `POST /app/events/{id}/cancellation-request`
- *     (no active bookings, always true in M1).
+ *     (no active bookings).
  *
- * Reason required (422); already closed or cancelled → 409 (addition); open
- * bookings → 409 (real bookings arrive in M3). Sets `cancelled_at`, reason
+ * Reason required (422); already closed or cancelled → 409 (addition); bookings
+ * (not cancelled or completed) → 409. Sets `cancelled_at`, reason
  * and who cancelled; open tasks of the event are cancelled; open invitations
  * are withdrawn without notifying partners and unreleased accepted lines are
  * released ("Event cancelled", M2 spec § 7.6, decision 13); audit
@@ -46,7 +46,7 @@ final class CancelEvent
 
     public const RELEASED = 'Event cancelled';
 
-    public const OPEN_BOOKINGS = 'Cancel or complete the event’s bookings first (Bookings tab). Refunds follow the booking terms.';
+    public const OPEN_BOOKINGS = 'Cancel or complete the event’s bookings first (Bookings tab).';
 
     public function __construct(
         private readonly EventVisibility $visibility,
@@ -88,14 +88,19 @@ final class CancelEvent
     }
 
     /**
-     * Bookings (not cancelled or completed) of the event, or of one of its
-     * service requests. Bookings arrive in M3, so this is 0: the M2
-     * placeholders in the event graph (accepted lines) do not block a
-     * cancellation, they are released by it (decision 13).
+     * Bookings that block a cancellation (M3 spec § 3): for the event, those
+     * not cancelled or completed (mock `cancelEvent`); for one service request,
+     * any booking not cancelled (mock `cancelService`). Accepted lines without
+     * a live booking are released by the cancellation instead.
      */
     public static function openBookings(string $eventId, ?string $serviceRequestId = null): int
     {
-        return 0;
+        $query = DB::table('bookings')->where('event_id', $eventId);
+        if ($serviceRequestId !== null) {
+            return $query->where('service_request_id', $serviceRequestId)->where('status', '!=', 'cancelled')->count();
+        }
+
+        return $query->whereNotIn('status', ['cancelled', 'completed'])->count();
     }
 
     public static function reason(mixed $reason): string

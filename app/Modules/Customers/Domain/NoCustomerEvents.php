@@ -29,6 +29,11 @@ final class NoCustomerEvents implements CustomerEvents
         return [];
     }
 
+    public function bookingRows(Customer $customer, User $viewer): array
+    {
+        return [];
+    }
+
     public function activity(Customer $customer, User $viewer, int $limit): array
     {
         return [];

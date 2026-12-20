@@ -22,8 +22,7 @@ use Illuminate\Support\Collection;
  * `distanceKm` is reported) and having capacity on the date (daily capacity or the
  * per-date override, minus bookings holding that date).
  *
- * Bookings arrive in M3; until then `bookingsOnDate` is 0 unless the caller
- * passes counts.
+ * The caller passes the bookings holding the date (M3 `PartnerBookings::capacityOnDate`).
  *
  * @phpstan-type Result array{partner: ServicePartner, eligible: bool, reasons: list<string>, warnings: list<string>, bookingsOnDate: int, capacityOnDate: int, distanceKm: float|null}
  */

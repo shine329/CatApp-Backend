@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Proposals\Actions;
 
 use App\Modules\Audit\Audit;
+use App\Modules\Bookings\Actions\CreateBookingFromAcceptedLine;
+use App\Modules\Bookings\Support\BookingActor;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Models\Event;
@@ -15,7 +17,6 @@ use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventStatusRefresher;
 use App\Modules\Events\Support\Outbox;
 use App\Modules\Identity\Support\PermissionHolders;
-use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Proposals\Domain\DecisionKind;
 use App\Modules\Proposals\Domain\ProposalStatus;
 use App\Modules\Proposals\Models\AcceptedLine;
@@ -42,9 +43,11 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  * is first expired in its own committed step.
  *
  * Acceptance writes the decision and one `accepted_lines` row per accepted
- * line with the figures the mock puts on a booking (decision 1; bookings are
- * M3), supersedes the competing quotations of each accepted service, and
- * opens a `confirm-booking` task per line.
+ * line with the figures the mock puts on a booking, supersedes the competing
+ * quotations of each accepted service, and turns each line into a booking
+ * (M3 `CreateBookingFromAcceptedLine`: status `confirmation_pending`, task
+ * `confirm-booking:{bookingId}`, customer-visible activity) in the same
+ * transaction.
  */
 final class RecordCustomerDecision
 {
@@ -346,10 +349,7 @@ final class RecordCustomerDecision
             $byId[(string) $l['id']] = $l;
         }
         $figures = ProposalCalculator::acceptedLines($accept['pkg'], $row->content, $accept['lineIds'], $accept['optionalIds']);
-        $services = CatalogNames::services(array_map(fn (array $l): string => (string) ($l['serviceCategoryId'] ?? ''), $accept['lines']));
-        /** @var array<string, string> $partners */
-        $partners = ServicePartner::query()->whereIn('id', array_map(fn (array $l): string => (string) ($l['partnerId'] ?? ''), $accept['lines']))->pluck('business_name', 'id')->all();
-        [$actorKind, $actorId, $actorName] = $this->activityActor($customer, $in);
+        $bookingActor = $in->staff !== null ? BookingActor::customerVia($customer, $in->staff) : BookingActor::customer($customer, $this->actorName($customer, $in));
 
         foreach ($figures as $f) {
             $l = $byId[$f['lineId']];
@@ -379,18 +379,8 @@ final class RecordCustomerDecision
 
             SupersedeCompetingQuotations::handle((string) $l['serviceRequestId'], $q->id);
 
-            $service = $services[(string) $l['serviceCategoryId']] ?? (string) $l['serviceCategoryId'];
-            $this->tasks->open(
-                "confirm-booking:{$line->id}",
-                "Reconfirm partner and confirm booking: {$service}",
-                $service.' · '.($partners[(string) $l['partnerId']] ?? ''),
-                $event->id,
-                ['type' => 'accepted_line', 'id' => $line->id, 'label' => $p->reference],
-                $event->assigned_executive_id,
-                Priority::High,
-                24,
-            );
-            ProposalEffects::activity($event->id, 'accepted_line', $line->id, 'Acceptance recorded — confirmation pending', $line->title.' · '.Money::formatInr($f['agreedAmount']), $actorKind, $actorId, $actorName, internal: false);
+            // M3: the booking (confirmation pending) with its `confirm-booking:{bookingId}` task and activity.
+            CreateBookingFromAcceptedLine::handle($line, $bookingActor);
             Audit::record('proposal.line_accepted', $line, after: [
                 'proposal' => $p->reference,
                 'version' => $row->version,

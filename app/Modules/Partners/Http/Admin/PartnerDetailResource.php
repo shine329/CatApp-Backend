@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace App\Modules\Partners\Http\Admin;
 
+use App\Modules\Bookings\Http\Admin\BookingPresenter;
+use App\Modules\Bookings\Models\Booking;
+use App\Modules\Bookings\Models\Review;
+use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Models\Event;
 use App\Modules\Identity\Models\User;
 use App\Modules\Partners\Models\PartnerAvailability;
@@ -19,7 +23,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * Console `PartnerDetail` (spec § 5.3). Invitations, quotations and stats come
- * from M2; bookings/reviews/settlements arrive in M3, tickets in M4: `[]` until then.
+ * from M2; bookings (staff rows), reviews and booking stats from M3; settlements
+ * are not built (M3 decision U2) and tickets arrive in M4: `[]`.
  * `users[].title` carries the user's status, as the mock does (§ 11 C10).
  *
  * @property ServicePartner $resource
@@ -31,6 +36,7 @@ final class PartnerDetailResource extends JsonResource
     {
         $p = $this->resource;
         $stats = PartnerStats::for($p->id);
+        $viewer = $request->user('staff');
 
         return [
             'partner' => (new ServicePartnerResource($p, 'admin'))->toArray($request),
@@ -39,11 +45,10 @@ final class PartnerDetailResource extends JsonResource
                 'quotes' => $stats['quotes'],
                 'responseRate' => $stats['responseRate'],
                 'avgResponseHours' => $stats['avgResponseHours'],
-                // Bookings arrive in M3.
-                'bookings' => 0,
+                'bookings' => $stats['bookings'],
                 'completed' => $stats['completed'],
-                'cancelled' => 0,
-                'conversion' => null,
+                'cancelled' => $stats['cancelled'],
+                'conversion' => $stats['quotes'] > 0 ? (int) round($stats['bookings'] / $stats['quotes'] * 100) : null,
             ],
             'invitations' => self::invitations($p),
             // Submitted quotations only; the partner's working draft stays hidden (M2 decision 11).
@@ -56,8 +61,11 @@ final class PartnerDetailResource extends JsonResource
                 ->map(fn (Quotation $q): array => QuotationSummaries::one($q))
                 ->values()
                 ->all(),
-            'bookings' => [],
-            'reviews' => [],
+            'bookings' => $viewer instanceof User ? BookingPresenter::rows(
+                Booking::query()->where('partner_id', $p->id)->orderByRaw('service_date desc nulls last')->orderBy('reference')->limit(200)->get(),
+                $viewer,
+            ) : [],
+            'reviews' => self::reviews($p),
             'availability' => PartnerAvailability::query()
                 ->where('partner_id', $p->id)
                 ->orderBy('date')
@@ -82,6 +90,19 @@ final class PartnerDetailResource extends JsonResource
                 ->values()
                 ->all(),
         ];
+    }
+
+    /**
+     * The partner's reviews, newest first (console `Review`; staff see every field).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function reviews(ServicePartner $p): array
+    {
+        $reviews = Review::query()->where('partner_id', $p->id)->orderByDesc('created_at')->orderByDesc('id')->limit(200)->get();
+        $names = Customer::query()->whereIn('id', $reviews->pluck('customer_id')->unique()->all())->pluck('name', 'id');
+
+        return array_values($reviews->map(fn (Review $r): array => BookingPresenter::review($r, (string) $names->get($r->customer_id, '')))->all());
     }
 
     /**

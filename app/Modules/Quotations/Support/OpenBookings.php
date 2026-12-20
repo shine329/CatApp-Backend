@@ -7,9 +7,10 @@ namespace App\Modules\Quotations\Support;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Whether a quotation is part of a live acceptance: an unreleased
- * `accepted_lines` row (M2; in M3 an active booking). Such a quotation
- * cannot be revised, withdrawn or expired (mock booking checks).
+ * Whether a quotation is part of a live booking (M3): a booking on it that
+ * is not cancelled, or an unreleased accepted line not yet turned into a
+ * booking. Such a quotation cannot be revised, withdrawn or expired (mock
+ * booking checks).
  */
 final class OpenBookings
 {
@@ -17,9 +18,7 @@ final class OpenBookings
 
     public static function exist(string $quotationId): bool
     {
-        return DB::table('accepted_lines')
-            ->where('quotation_id', $quotationId)
-            ->whereNull('released_at')
-            ->exists();
+        return DB::table('bookings')->where('quotation_id', $quotationId)->where('status', '!=', 'cancelled')->exists()
+            || DB::table('accepted_lines')->where('quotation_id', $quotationId)->whereNull('released_at')->whereNull('booking_id')->exists();
     }
 }

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\TaskStatus;
 use App\Modules\Events\Models\ActivityEntry;
@@ -128,16 +129,17 @@ it('accepts the whole package and records accepted lines', function () {
     expect($decision->total)->toBe(1_512_000)->and($decision->actor_name)->toBe('Asha Menon');
 
     // Side effects.
+    $booking = Booking::query()->where('accepted_line_id', $lines[0]->id)->sole();
     expect(Task::query()->where('auto_key', 'like', 'confirm-booking:%')->count())->toBe(2)
-        ->and(Task::query()->where('auto_key', "confirm-booking:{$lines[0]->id}")->value('title'))->toBe('Reconfirm partner and confirm booking: Catering')
-        ->and(ActivityEntry::query()->where('title', 'Acceptance recorded — confirmation pending')->where('internal', false)->count())->toBe(2)
+        ->and(Task::query()->where('auto_key', "confirm-booking:{$booking->id}")->value('title'))->toBe("Reconfirm partner and confirm booking {$booking->reference}")
+        ->and(ActivityEntry::query()->where('title', 'like', 'Booking BKG-% created — confirmation pending')->where('internal', false)->count())->toBe(2)
         ->and(ActivityEntry::query()->where('title', 'Proposal accepted')->value('detail'))->toBe('Recommended · 2 service(s) · '.Money::formatInr(1_512_000))
         ->and(proposalsTOutbox('customer_accepted'))->not->toBeEmpty()
         ->and(proposalsTOutbox('customer_accepted')[0]->body)->toBe('2 service(s) · '.Money::formatInr(1_512_000).'. Confirm the bookings.')
         ->and(DB::table('audit_logs')->where('action', 'proposal.line_accepted')->count())->toBe(2)
         ->and(DB::table('audit_logs')->where('action', 'proposal.customer_accepted')->count())->toBe(1);
 
-    // Event and service statuses (pseudo-bookings).
+    // Event and service statuses (M3 bookings, confirmation pending).
     $event = $g['event']->refresh();
     expect($event->status_internal->value)->toBe('bookingConfirmationPending')->and($event->status_customer)->toBe('booking_confirmation_pending');
     expect(sourcingServiceRequest($event, 'catering')->status_customer)->toBe('accepted_pending_confirmation');
@@ -296,7 +298,7 @@ it('records decisions for the customer from the console', function () {
         ->assertJsonPath('message', 'Choose the package the customer accepted.');
 
     $res = proposalsTAdmin($g['ops'], 'POST', $url, $body, proposalsTKey())->assertOk()->json('data');
-    expect($res['bookingIds'])->toBe([])->and($res['acceptedLineIds'])->toBe(['line-1'])->and($res['decisionId'])->toBeString();
+    expect($res['bookingIds'])->toBe(Booking::query()->pluck('id')->all())->and($res['bookingIds'])->toHaveCount(1)->and($res['acceptedLineIds'])->toBe(['line-1'])->and($res['decisionId'])->toBeString();
 
     $d = CustomerDecision::query()->findOrFail($res['decisionId']);
     expect($d->kind)->toBe(DecisionKind::PartiallyAccepted)

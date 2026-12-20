@@ -46,6 +46,11 @@ it('merges a source into the target', function () {
 
         public function recordCustomerActivity(Customer $customer, string $title, ?string $detail, User $actor): void {}
 
+        public function bookingRows(Customer $customer, User $viewer): array
+        {
+            return [];
+        }
+
         public function moveToCustomer(Customer $source, Customer $target): array
         {
             $this->spy->moved = [$source->id, $target->id];

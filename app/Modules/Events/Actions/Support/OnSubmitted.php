@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Events\Actions\Support;
 
+use App\Modules\Bookings\Integration\PartnerBookings;
 use App\Modules\Events\Domain\Eligibility;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Models\Event;
@@ -98,7 +99,7 @@ final class OnSubmitted
                 .($event->guest_count !== null && $event->guest_count > 0 ? " · {$event->guest_count} guests" : '')
                 .'. CatApp will send details if you are shortlisted.';
 
-            foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, point: EventCoordinates::point($event)) as $result) {
+            foreach (Eligibility::evaluate($sr->service_category_id, $event->location, $date, $candidates, $availability, $date === null ? [] : PartnerBookings::capacityOnDate(array_values(array_map(strval(...), $candidates->modelKeys())), $date), EventCoordinates::point($event)) as $result) {
                 if (! $result['eligible']) {
                     continue;
                 }

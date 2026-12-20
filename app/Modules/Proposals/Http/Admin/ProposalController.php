@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Proposals\Http\Admin;
 
+use App\Modules\Bookings\Models\Booking;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Events\Support\EventVisibility;
@@ -211,7 +212,7 @@ final class ProposalController
         ));
 
         return ApiResponse::data([
-            'bookingIds' => [],
+            'bookingIds' => Booking::query()->where('decision_id', $decision->id)->orderBy('reference')->pluck('id')->values()->all(),
             'decisionId' => $decision->id,
             'acceptedLineIds' => $decision->accepted_line_ids,
         ]);

@@ -47,6 +47,14 @@ interface CustomerEvents
     public function eventRows(Customer $customer, User $viewer): array;
 
     /**
+     * Staff `BookingRow`s of the customer's bookings on events `$viewer` can
+     * see, by service date (M3).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function bookingRows(Customer $customer, User $viewer): array;
+
+    /**
      * `ActivityEntry`s for the customer detail: entries of the events `$viewer`
      * can see plus entries whose subject is the customer, newest first.
      *

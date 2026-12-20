@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.3.0-m2
+  version: 0.4.0-m3
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
@@ -77,6 +77,8 @@ tags:
     description: Proposal builder, approval, publishing and customer decisions recorded by staff (M2)
   - name: App offers
     description: Published proposals and customer decisions in the customer app (M2)
+  - name: Bookings
+    description: Bookings, staff booking actions, customer change requests and reviews (M3)
 paths:
   /auth/login:
     post:
@@ -3075,12 +3077,20 @@ paths:
     post:
       tags: [App]
       operationId: requestCancellation
-      summary: Cancel the event (no bookings exist in M1, so it is cancelled at once)
+      summary: Cancel the event, or ask CatApp to when bookings are active
       description: |
-        Blank reason → 422 "A reason is required."; draft → 409 (delete it instead); cancelled/closed → 409 "This
-        event can no longer be cancelled.". Same effects as a staff cancellation with `cancelledBy customer`, plus
-        `event_cancellation_requested` to the executive and `events.assign` holders (decision 16). Status
-        `cancelled`, message "Cancelled at your request.".
+        Blank reason → 422 "A reason is required."; draft → 409 "Drafts are deleted, not cancelled."; cancelled or
+        closed → 409 "This event can no longer be cancelled.".
+
+        No active booking (every booking cancelled or completed): cancelled at once as in M1 (status `cancelled`,
+        message "Cancelled at your request.").
+
+        Active bookings (M3, digest § 10.3): nothing is cancelled. Staff get the high-priority task
+        `event-cancellation:{eventId}` "Customer asked to cancel {event}" (executive, else the first
+        `events.cancel` holder), the executive and `events.assign` holders get `event_cancellation_requested`, the
+        customer sees the activity "Event cancellation requested", and the event's `statusMessage` is
+        "Cancellation requested. CatApp will review your bookings and the applicable terms with you." until staff
+        close the task. Asking again meanwhile changes nothing (204).
       security: [{ customerToken: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -3090,7 +3100,7 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/ReasonBody' }
       responses:
-        '204': { description: 'Cancelled' }
+        '204': { description: 'Cancelled, or the request was recorded' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -3306,7 +3316,9 @@ paths:
       tags: [Partner workspace]
       operationId: ownAvailability
       summary: The signed-in partner's calendar (partner.portal)
-      description: "Same range rules as the staff endpoint. `bookings` is empty until M3."
+      description: |
+        Same range rules as the staff endpoint. `bookings` = the partner's bookings that are not cancelled or completed,
+        dated in the range, as `PartnerBookingRow`s by date.
       security: [{ consoleSession: [] }]
       parameters:
         - { name: from, in: query, required: true, schema: { type: string, format: date } }
@@ -3331,9 +3343,10 @@ paths:
       summary: Set or clear the partner's mark for a date (partner.portal)
       description: |
         Replaces the mark for the date; `available` removes it. Date before today (IST) → 422 "Choose today or a later
-        date."; `capacity` must be a whole number 0–50 (422); blocking a date with bookings → 409 and a capacity below
-        the day's bookings → 422 "Capacity cannot be lower than your {n} booking(s) that day." (bookings arrive in M3).
-        Audit `partner.availability_changed`.
+        date."; `capacity` must be a whole number 0–50 (422). Bookings counted are those not cancelled or completed:
+        blocking a date with bookings → 409 "You have {n} booking(s) on {date}. Contact CatApp to change a confirmed
+        booking instead of blocking the date."; a capacity below the day's bookings → 422 "Capacity cannot be lower
+        than your {n} booking(s) that day.". Audit `partner.availability_changed`.
       security: [{ consoleSession: [], xsrf: [] }]
       parameters:
         - { name: date, in: path, required: true, schema: { type: string, format: date } }
@@ -3362,7 +3375,10 @@ paths:
       tags: [Partner workspace]
       operationId: partnerOverview
       summary: Dashboard of the signed-in partner (partner.portal)
-      description: "Counts of requests and quotations. `upcomingBookings`, `unreadMessages`, `outstandingSettlement` and `upcoming` stay empty until M3/M4."
+      description: |
+        Counts of requests, quotations and upcoming bookings (as `/partner/bookings?filter=upcoming`); `upcoming` is the
+        first five of those bookings. `unreadMessages` stays 0 until M4; `outstandingSettlement` is always 0
+        (settlements are not built, M3 decision U2).
       security: [{ consoleSession: [] }]
       responses:
         '200':
@@ -4330,8 +4346,8 @@ paths:
         "An optional extra does not belong to an accepted service in this package." (`errors.optionalIds`); 409
         "{title}: this service is already accepted.", "{title}: the partner quotation is no longer available.",
         "{title}: the service was cancelled.". Acceptance records the decision and one accepted line per service
-        (bookings arrive in M3, so `bookingIds` is empty), supersedes competing quotations and opens a
-        `confirm-booking` task per line. The actor is recorded as "{customer} via {staff}".
+        and one booking per accepted line (`bookingIds`, in the same transaction), supersedes competing quotations and
+        opens a `confirm-booking` task per booking. The actor is recorded as "{customer} via {staff}".
       security: [{ consoleSession: [], xsrf: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -4354,7 +4370,7 @@ paths:
                     type: object
                     required: [bookingIds, decisionId, acceptedLineIds]
                     properties:
-                      bookingIds: { type: array, items: { type: string }, maxItems: 0, description: Empty until M3 }
+                      bookingIds: { type: array, items: { type: string }, description: 'The bookings created for the accepted lines, by reference' }
                       decisionId: { type: string }
                       acceptedLineIds: { type: array, items: { type: string } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -4411,18 +4427,12 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
   /app/proposals/{id}/decision:
     post:
-      tags: [App offers]
+      tags: [App]
       operationId: appProposalDecision
       summary: Accept, partly accept, decline or ask for changes (owner only; Idempotency-Key required)
       description: |
-        `partial` needs `lineIds` (422 "Choose at least one service."); accept kinds need `packageId` (422 "Choose a
-        package."); the server decides accepted vs partially accepted from the lines. `clarify` / `modify` need a
-        message (422 "Tell us what you would like changed."). 409 "This proposal has expired. Ask CatApp to refresh
-        it." (the expiry is committed); 409 "This proposal is being updated. We will let you know when the new
-        version is ready."; 409 "This proposal can no longer be accepted." / "… declined." / "… changed."; 422 "This
-        proposal must be accepted as a whole."; 409 "You have already chosen an option for {service}."; 422 "An
-        optional extra does not belong to an accepted service in this package." (`errors.optionalIds`). Validation
-        messages are the first error. No bookings until M3.
+        Unchanged rules and messages (M2). M3: an acceptance creates one booking per accepted line in the same
+        transaction; the response adds `bookings` (the bookings this decision created, `[]` for other kinds).
       security: [{ customerToken: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -4434,7 +4444,7 @@ paths:
             schema: { $ref: '#/components/schemas/AppDecisionInput' }
       responses:
         '200':
-          description: The proposal after the decision, and the decision
+          description: The proposal after the decision, the decision and the bookings it created
           content:
             application/json:
               schema:
@@ -4443,15 +4453,890 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [proposal, decision]
+                    required: [proposal, decision, bookings]
                     properties:
                       proposal: { $ref: '#/components/schemas/AppProposal' }
                       decision: { $ref: '#/components/schemas/AppDecision' }
+                      bookings: { type: array, items: { $ref: '#/components/schemas/AppBooking' } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ==================================================================== M3: bookings — staff, partner and customer app (M3 spec § 4, § 5)
+  # ------------------------------------------------------------------ staff reads
+  /admin/bookings:
+    get:
+      tags: [Bookings]
+      operationId: listBookings
+      summary: Bookings list (bookings.view or events.view.assigned)
+      description: |
+        Bookings of the events the caller can see (`events.view.all`, else events assigned to them).
+        `partnerPayable` and `margin` appear only with `internal.finance.view`.
+        Filters: `status` (comma list or repeated), `eventId`, `partnerId`, `serviceCategoryId`,
+        `dateFrom` / `dateTo` (service date, `YYYY-MM-DD`; otherwise 422 "Use a date like 2026-12-31."),
+        `executiveId` (the booking's executive, else the event's). `search` matches booking reference,
+        event name/reference, customer name, partner business name and service name.
+        Default sort `serviceDate` ascending, undated last.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: perPage, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [serviceDate, reference, status, agreedAmount, createdAt, updatedAt, eventName, partnerName] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: status, in: query, schema: { type: string }, description: 'Comma-separated BookingStatus values.' }
+        - { name: eventId, in: query, schema: { type: string } }
+        - { name: partnerId, in: query, schema: { type: string } }
+        - { name: serviceCategoryId, in: query, schema: { type: string } }
+        - { name: executiveId, in: query, schema: { type: string } }
+        - { name: dateFrom, in: query, schema: { type: string, format: date } }
+        - { name: dateTo, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Page of bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/BookingRow' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/bookings/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Bookings]
+      operationId: getBooking
+      summary: Booking detail (bookings.view or events.view.assigned + event access)
+      description: |
+        Unknown id, a booking of an event the caller cannot see, or a partner-surface user → 404
+        "Booking not found.". Customer `phone` / `email` only with `customers.contact.view`;
+        finance figures only with `internal.finance.view`. `conflict` is the capacity / blocked-date
+        message for active bookings, else null.
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: Booking detail
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/BookingDetail' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  # ------------------------------------------------------------------ staff actions and change-request review
+  /admin/bookings/{id}/request-partner-confirmation:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: askPartnerToConfirmBooking
+      summary: Ask the partner to reconfirm (executive, bookings.confirm or bookings.manage)
+      description: |
+        Cancelled / completed → 409 "This booking is closed."; already reconfirmed → 409 "The partner has
+        already reconfirmed.". `confirmation_pending` → `partner_confirmation_pending` (reason "Partner asked to
+        reconfirm"); the partner's users get "Please confirm booking {ref}" (`booking_confirmed`, dedupe
+        `confirm-request:{id}`); internal activity "Asked partner to reconfirm {ref}".
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Asked }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/partner-answer:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: recordPartnerAnswer
+      summary: Record the partner's answer (executive, bookings.confirm or bookings.manage)
+      description: |
+        `available` not a boolean → 422 "Say whether the partner is available."; status other than
+        `confirmation_pending`, `partner_confirmation_pending`, `reschedule_requested` → 409 "Partner
+        reconfirmation is only needed before confirmation.". `note` defaults to "Recorded by CatApp care".
+
+        Available: `partnerAvailabilityReconfirmed = true`; `partner_confirmation_pending` → `confirmation_pending`
+        (never confirms by itself) and task `confirm-booking:{id}` becomes "Partner confirmed — confirm booking
+        {ref}" (8 h); `reschedule_requested` → `confirmed` and `reconfirm-reschedule:{id}` completes; open
+        `replace-partner:{id}` completes; internal activity "{partner} reconfirmed availability for {ref}".
+
+        Not available: status unchanged, reconfirmation cleared; revision `note` "{partner} is NOT available";
+        urgent task `replace-partner:{id}` (4 h, executive); internal activity "{partner} cannot do {ref}"; the
+        executive gets `partner_response` "Partner unavailable: {ref}".
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [available]
+              properties:
+                available: { type: boolean }
+                note: { type: [string, 'null'], maxLength: 1000 }
+      responses:
+        '204': { description: Recorded }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/confirm:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: confirmBooking
+      summary: Confirm the booking (bookings.confirm)
+      description: |
+        Status not pending → 409 "Booking is already {status}."; partner not reconfirmed → 409 "The partner has
+        not reconfirmed availability yet. Ask the partner to confirm, or record their answer first."; a capacity
+        conflict ("The partner has blocked this date." / "The partner already has {n} booking(s) on this date
+        (capacity {cap}).") without `overrideReason` → 409 "{conflict} Give a reason to confirm anyway." with
+        `errors.override = [conflict]`.
+
+        → `confirmed` (reason "Confirmed with exception: {override}" when overridden); confirmedAt / confirmedById;
+        `confirm-booking:{id}` completes; customer-visible activity "Booking {ref} confirmed"; partner users and
+        the executive get "Booking confirmed: {ref}"; task `reconfirm-event:{id}` when dated (due max(24 h,
+        09:00 IST three days before)); customer outbox `bookingConfirmed`. No advance check, no settlement.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                overrideReason: { type: [string, 'null'], maxLength: 1000 }
+      responses:
+        '204': { description: Confirmed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/status:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: changeBookingStatus
+      summary: Change the status (bookings.manage or bookings.confirm; the executive may only complete)
+      description: |
+        Unknown `to` → 422 "Choose a status.". `confirmed` from a pending status runs the confirm action with
+        `reason` as the override (needs `bookings.confirm`, else 403). Any move out of `cancellation_requested` →
+        409 "Decline the cancellation request instead."; `cancelled` or `cancellation_requested` → 409 "Use the
+        cancellation request instead."; `confirmed` from `reschedule_requested` without reconfirmation → 409 "The
+        partner has not reconfirmed the new arrangements yet. Ask the partner to confirm, or record their answer
+        first."; `disputed` without `reason` → 422 "Describe the dispute." (stored as `disputeReason`); other
+        illegal moves → 409 per BookingStatus.
+
+        Activity "{ref}: {status}" (customer-visible only for `completed`). `completed`: completedAt;
+        `confirm-completion:` and `reconfirm-event:` tasks complete; task `feedback:{id}` (executive, 48 h);
+        customer outbox `serviceCompleted` and `reviewRequest`.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: { $ref: '#/components/schemas/BookingStatus' }
+                reason: { type: [string, 'null'], maxLength: 1000 }
+      responses:
+        '204': { description: Changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/reschedule:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: rescheduleBooking
+      summary: Reschedule (bookings.manage)
+      description: |
+        Blank reason → 422 "A reason is required."; bad `date` → 422 "Use a date like 2026-12-31."; bad `time` →
+        422 "Use a time like 18:30."; date before today (IST) → 422 "The new date is in the past."; completed or
+        cancelled → 409 "Completed or cancelled bookings cannot be rescheduled.".
+
+        Sets the date (time kept when absent) and clears the partner's reconfirmation. `confirmed` / `preparation`
+        → `reschedule_requested` ("Rescheduled — awaiting partner reconfirmation"); `reschedule_requested` and
+        pending bookings get task `reconfirm-reschedule:{id}` (high, 24 h); pending bookings keep their status.
+        Revision `reschedule` "Rescheduled to {date}[ {time}]"; audit `booking.rescheduled`; customer-visible
+        activity "{ref} rescheduled to {date}"; partner users get "Booking rescheduled: {ref}"; customer outbox
+        `bookingChanged`. A capacity conflict on the new date only warns (`warning`).
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date, reason]
+              properties:
+                date: { type: string, format: date }
+                time: { type: [string, 'null'], pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Rescheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [warning]
+                    properties:
+                      warning: { type: [string, 'null'], description: 'Capacity conflict on the new date, if any' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/replace-partner:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: replaceBookingPartner
+      summary: Replace the partner (bookings.manage)
+      description: |
+        Unknown, unverified or inactive partner → 422 "The replacement partner must be verified and active.";
+        not offering the service → 422 "The replacement partner does not offer this service."; the current
+        partner → 422 "Choose a different partner."; blank reason → 422 "A reason is required.";
+        `partnerPayable` not an integer → 422 "Amount must be in whole paise.", ≤ 0 → 422 "The partner payable
+        must be above zero.", above the agreed amount → 422 "The partner payable cannot be more than the agreed
+        amount."; cancelled / completed → 409 "This booking is closed.".
+
+        Sets partner and payable (margin recomputed), clears reconfirmation; revision `partner_replaced`; audit
+        `booking.partner_replaced`; `replace-partner:{id}` completes; the old partner's users get "Booking
+        reassigned: {ref}"; `confirmed` / `preparation` → `reschedule_requested` ("Awaiting new partner
+        confirmation"); the new partner is asked to confirm (as request-partner-confirmation); customer outbox
+        `bookingChanged` without partner details.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partnerId, partnerPayable, reason]
+              properties:
+                partnerId: { type: string }
+                partnerPayable: { type: integer, minimum: 1, description: Paise }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Replaced }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/scope:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: changeBookingScope
+      summary: Change scope and amounts (bookings.manage)
+      description: |
+        Blank reason → 422 "A reason is required."; `scope` not 1–50 non-blank texts (≤ 200) → 422 "List what
+        the booking includes."; a delta that is not an integer → 422 "Amount must be in whole paise."; agreed +
+        delta ≤ 0 → 422 "The agreed amount must stay above zero."; payable + delta ≤ 0 → 422 "The partner payable
+        must stay above zero."; margin < 0 → 422 "The partner payable cannot be more than the agreed amount.";
+        cancelled / completed → 409 "This booking is closed.".
+
+        Revision `scope_change` "Scope changed (+₹x)" / "Scope changed"; audit `booking.scope_changed`;
+        customer-visible activity "{ref}: scope changed"; partner users get "Booking scope changed: {ref}";
+        customer outbox `bookingChanged`.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope, amountDelta, reason]
+              properties:
+                scope: { type: array, minItems: 1, maxItems: 50, items: { type: string, maxLength: 200 } }
+                amountDelta: { type: integer, description: Paise added to the agreed amount (may be negative) }
+                partnerPayableDelta: { type: [integer, 'null'], description: Paise added to the partner payable (default 0) }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/cancellation-request:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: requestBookingCancellation
+      summary: Request cancellation (executive, bookings.manage or bookings.confirm)
+      description: |
+        `by` not customer | partner | catapp → 422 "Choose who asked for the cancellation."; blank reason → 422
+        "A reason is required."; in progress / completed / cancelled / already requested → 409 per BookingStatus
+        (allowed from `disputed`). Remembers the status to restore; → `cancellation_requested` ("{by} request:
+        {reason}"); `cancellationReason` "{by}: {reason}"; task `cancellation:{id}` (first `bookings.manage`
+        holder, high, 24 h); customer-visible activity "Cancellation requested for {ref}".
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, reason]
+              properties:
+                by: { type: string, enum: [customer, partner, catapp] }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Requested }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/cancellation-decision:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: decideBookingCancellation
+      summary: Decide the cancellation request (bookings.manage)
+      description: |
+        `approve` not a boolean → 422 "Choose whether to approve the cancellation."; status not
+        `cancellation_requested` → 409 "There is no cancellation request."; blank note → 422 "Record the decision
+        note.". `cancellation:{id}` completes; an open customer cancellation request is closed with the note as
+        its `response`.
+
+        Decline: back to the status it was requested from (else `confirmed`), reason "Cancellation declined:
+        {note}"; audit `booking.cancellation_declined`; activity "Cancellation request for {ref} declined"
+        (customer-visible, with customer outbox `bookingChanged`, when the customer had asked).
+
+        Approve: → `cancelled` ("Cancellation approved: {note}"); the accepted line is released
+        (`booking_cancelled`) so the service can be sourced again; other open booking tasks are cancelled; an
+        open customer modification request is declined with the note; audit `booking.cancellation_approved`;
+        customer-visible activity "{ref} cancelled"; partner users get "Booking cancelled: {ref}"; customer
+        outbox `bookingChanged`. No refund.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve, note]
+              properties:
+                approve: { type: boolean }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Decided }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/bookings/{id}/review:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: recordBookingFeedback
+      summary: Record customer feedback as staff (executive or bookings.manage)
+      description: |
+        Not completed → 409 "Feedback can be recorded only for completed bookings."; rating not an integer 1–5 →
+        422 "Rating must be 1–5."; text over 2000 characters → 422; any review exists → 409 "Feedback was already
+        recorded for this booking.". Writes a verified `staff` review (the customer may later replace it in the
+        app), refreshes the partner rating, completes `feedback:{id}`, customer-visible activity "Customer
+        feedback recorded ({rating}/5)", audit `booking.feedback_recorded`.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                text: { type: [string, 'null'], maxLength: 2000 }
+      responses:
+        '204': { description: Recorded }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/booking-change-requests:
+    get:
+      tags: [Bookings]
+      operationId: listBookingChangeRequests
+      summary: Customer change requests (bookings.view)
+      description: |
+        Requests on bookings of the events the caller can see. Filters: `status` (comma list or repeated
+        `status[]`; unknown → 422), `type` (modification | cancellation), `bookingId`, `eventId`. `search` matches
+        booking reference, event name / reference and customer name. Default sort `createdAt` descending.
+        `bookingVersion` is the version to send when starting a review or deciding.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: perPage, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [createdAt, updatedAt, status, bookingReference] } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - { name: status, in: query, schema: { type: string }, description: 'Comma-separated ChangeRequestStatus values.' }
+        - { name: type, in: query, schema: { $ref: '#/components/schemas/ChangeRequestType' } }
+        - { name: bookingId, in: query, schema: { type: string } }
+        - { name: eventId, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Page of change requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/ChangeRequestRow' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/booking-change-requests/{id}/start-review:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: startChangeRequestReview
+      summary: Start reviewing a change request (bookings.manage)
+      description: |
+        `If-Unmodified-Since-Version` carries the BOOKING's version (the request is part of the booking); the
+        booking's version moves. Unknown request or booking out of scope → 404 "Change request not found.".
+        `submitted` → `in_review`, else 409 `This change request cannot move from "{from}" to "in review".`.
+        Audit `booking.change_request_review_started`; internal activity.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: In review }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/booking-change-requests/{id}/decision:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Bookings]
+      operationId: decideChangeRequest
+      summary: Approve or decline a change request with a reply the customer sees (bookings.manage)
+      description: |
+        Version as for start-review. `approve` not a boolean → 422 "Choose whether to approve the request.";
+        already decided → 409 "This request was already decided."; blank `response` → 422 "Write a reply for the
+        customer." (≤ 1000).
+
+        A cancellation request whose booking is `cancellation_requested` is decided as the booking's
+        cancellation (see cancellation-decision; `response` is the note). Otherwise (modification requests)
+        only the request is answered — approving does not change the booking; staff then reschedule, change
+        scope or replace the partner. Effects: status, `response`, decidedById / decidedAt; `change-request:`
+        task completes; audit `booking.change_request_decided`; customer-visible activity "Change request for
+        {ref} approved|declined"; customer outbox `bookingChanged` ("Your request for {ref} was approved|declined",
+        body = response).
+      security: [{ consoleSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IfUnmodifiedSinceVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve, response]
+              properties:
+                approve: { type: boolean }
+                response: { type: string, maxLength: 1000 }
+      responses:
+        '204': { description: Decided }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Stale version or refused, content: { application/json: { schema: { $ref: '#/components/schemas/BookingWriteConflict' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  # ------------------------------------------------------------------ partner workspace
+  /partner/bookings:
+    get:
+      tags: [Partner workspace]
+      operationId: partnerBookings
+      summary: Bookings of the signed-in partner (partner.portal)
+      description: |
+        Ordered by service date (undated last), then reference; at most 500 rows.
+        `upcoming` = not cancelled / completed and undated or dated today or later (IST);
+        `past` = everything else; `all` (default). Another value → 422.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: filter, in: query, schema: { type: string, enum: [upcoming, past, all], default: all } }
+      responses:
+        '200':
+          description: Partner booking rows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { type: array, items: { $ref: '#/components/schemas/PartnerBookingRow' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/bookings/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Partner workspace]
+      operationId: partnerBooking
+      summary: One booking of the signed-in partner, redacted (partner.portal)
+      description: Another partner's or an unknown booking → 404 "Booking not found.".
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: Partner booking detail
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/PartnerBookingDetail' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /partner/bookings/{id}/confirm:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Partner workspace]
+      operationId: partnerConfirmBooking
+      summary: The partner answers whether it can do the booking (partner.portal)
+      description: |
+        Never confirms the booking (staff confirm, M3 decision U3).
+        - `available` must be a boolean (422 "Choose whether you are available."); `note` ≤ 1000 characters.
+        - Already reconfirmed and `available: true` → no-op (204).
+        - Status not confirmation pending, partner confirmation pending, reschedule requested or confirmed →
+          409 "This booking does not need your confirmation.".
+        - `available: false` with a blank note → 422 "Tell CatApp why you cannot do it.".
+
+        Available: partner reconfirmed; partner confirmation pending → confirmation pending; reschedule requested →
+        confirmed (task `reconfirm-reschedule:{id}` completed); task `confirm-booking:{id}` retitled
+        "Partner confirmed — confirm booking {ref}" (8 h; opened if missing); internal activity.
+        Not available: reconfirmation reset; revision note "{partner} is NOT available"; urgent task
+        `replace-partner:{id}` (4 h); executive notified `partner_response` "Partner unavailable: {ref}".
+        Audit `booking.partner_answered`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [available]
+              properties:
+                available: { type: boolean }
+                note: { type: [string, 'null'], maxLength: 1000, description: Required when `available` is false }
+      responses:
+        '204': { description: Recorded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Not answerable in this status, or stale version', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /partner/bookings/{id}/progress:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Partner workspace]
+      operationId: partnerBookingProgress
+      summary: The partner reports preparation, start or completion (partner.portal)
+      description: |
+        `status` must be preparation, in_progress or completed (422 "Choose preparation, in progress or completed.").
+
+        `preparation` / `in_progress`: only confirmed → preparation | in progress and preparation → in progress;
+        otherwise 409 `This booking cannot move from "{from}" to "{to}".`. Status revision (reason = note or
+        "Updated by partner"), activity "Partner marked {ref} {status}", executive notified "{ref}: {status}".
+
+        `completed` only reports delivery; staff confirm completion:
+        service date after today (IST) → 409 "You can mark the service completed on or after the event date.";
+        status not confirmed / preparation / in progress → 409 "This booking is {status} and cannot be reported as
+        completed."; already reported → no-op. Sets `completedByPartnerAt` / `completionNote`, revision note
+        "Partner reported the service as completed", task `confirm-completion:{id}` (executive, else first manager;
+        high, 24 h), executive (else every bookings.manage holder) notified "Confirm completion: {ref}",
+        audit `booking.completion_reported`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [preparation, in_progress, completed] }
+                note: { type: [string, 'null'], maxLength: 1000 }
+      responses:
+        '204': { description: Recorded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Refused move or report, or stale version', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /partner/bookings/{id}/schedule-change:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Partner workspace]
+      operationId: partnerScheduleChange
+      summary: The partner asks CatApp to change the schedule (partner.portal)
+      description: |
+        Blank message → 422 "Describe the change you need."; cancelled or completed booking → 409 "This booking is
+        closed.". Confirmed / preparation → reschedule requested (reason "Partner: {message}"); other statuses keep
+        their status and get a note revision. Task `partner-schedule:{id}:{n}` (executive, else first manager; high,
+        8 h), activity, audit `booking.schedule_change_requested`.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        '204': { description: Recorded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Closed booking or stale version, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { description: Version header missing, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  # ------------------------------------------------------------------ customer app
+  /app/events/{id}/bookings:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [App]
+      operationId: appEventBookings
+      summary: Bookings of the customer's event (event access)
+      description: |
+        Every booking of the event, cancelled ones included, oldest first. Drafts have none. Another customer's
+        event → 404 "Event not found.". Viewers (shared access, not built yet) get the reduced partner snapshot
+        `{partnerId, displayName, verified}` and `reviewId: null`.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: Bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/AppBooking' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/bookings/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [App]
+      operationId: appBooking
+      summary: One booking (event access)
+      description: Unknown id or another customer's booking → 404 "Booking not found.".
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: Booking
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppBooking' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/bookings/{id}/change-requests:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [App]
+      operationId: appBookingChangeRequest
+      summary: Ask CatApp to change or cancel a booking (owner only)
+      description: |
+        Messages (first error is `message`): `type` not modification/cancellation → 422 "Choose modification or
+        cancellation."; message under 5 characters (trimmed) → 422 "Please describe your request."; over 1000 →
+        422 "Keep your request under 1000 characters."; cancelled or completed booking → 409 "This booking can no
+        longer be changed."; an open request, or a cancellation already being reviewed → 409 "You already have a
+        request in review for this booking."; cancellation of a service in progress → 409 "This booking can no
+        longer be cancelled. Contact CatApp support.". Stale `If-Unmodified-Since-Version` (optional) → 409.
+
+        Effects: a `submitted` request. `cancellation`: the booking moves to `cancellation_requested` (by the
+        customer) and staff get a `cancellation:{bookingId}` task; deciding the booking cancellation closes the
+        request. `modification`: the booking status is unchanged but its `version` moves (a confirmed booking shows
+        `modification_requested` while the request is open); staff get a `change-request:{requestId}` task and
+        decide it with a response the customer sees. The executive (else `bookings.manage` holders) is notified.
+      security: [{ customerToken: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppChangeRequestInput' }
+      responses:
+        '200':
+          description: The booking with its requests
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppBooking' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /app/bookings/{id}/review:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [App]
+      operationId: appBookingReview
+      summary: The booking's review, or null (owner only)
+      description: Includes feedback staff recorded for the customer (`source staff`) until the customer writes their own.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: Review or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - { $ref: '#/components/schemas/AppReview' }
+                      - { type: 'null' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [App]
+      operationId: appSaveBookingReview
+      summary: Create or update the booking's review (owner only, completed bookings)
+      description: |
+        One review per booking: a second PUT updates it in place; feedback staff recorded is taken over
+        (`source` → `customer`). Booking not completed → 409 "You can review a booking once the service is
+        completed."; rating not a whole number 1–5 → 422 "Please give an overall rating."; text over 2000 → 422
+        "Keep your review under 2000 characters."; a sub-rating or `careRating` outside 1–5 → 422 "Ratings must be
+        between 1 and 5."; `careComment` over 1000 → 422 "Keep your comment under 1000 characters."; a photo that
+        is not the account's own customer-visible upload → 422 "One of the photos could not be found."; more than 10
+        → 422 "Add at most 10 photos.". Effects: the partner's rating is recomputed (mean of verified reviews,
+        1 decimal), the staff `feedback:{bookingId}` task is completed, a new review adds the customer-visible
+        activity "Review submitted". Care fields are never shown to partners.
+      security: [{ customerToken: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppReviewInput' }
+      responses:
+        '200':
+          description: The saved review
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppReview' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ---------------------------------------------------------------- changed M1/M2 paths (replace the existing entries)
 
 components:
   securitySchemes:
@@ -4899,7 +5784,7 @@ components:
         executive: { $ref: '#/components/schemas/UserRef' }
         events: { type: array, description: EventRow items the caller can see (Events module), items: { type: object } }
         quotations: { type: array, description: Always empty in M1, items: { type: object } }
-        bookings: { type: array, description: Always empty in M1, items: { type: object } }
+        bookings: { type: array, description: 'BookingRow items of the events the caller can see, latest service date first, at most 200 (M3)', items: { $ref: '#/components/schemas/BookingRow' } }
         payments: { type: array, description: Always empty in M1, items: { type: object } }
         tickets: { type: array, description: Always empty in M1, items: { type: object } }
         conversations: { type: array, description: Always empty in M1, items: { type: object } }
@@ -5156,7 +6041,7 @@ components:
         coverage: { type: string, description: 'Base city and service areas, comma-separated' }
         verification: { $ref: '#/components/schemas/PartnerVerification' }
         accountStatus: { $ref: '#/components/schemas/PartnerAccountStatus' }
-        activeBookings: { type: integer, description: '0 until M3' }
+        activeBookings: { type: integer, description: Bookings not cancelled or completed }
         responseRate: { type: [number, 'null'] }
         avgResponseHours: { type: [number, 'null'] }
         rating: { type: [number, 'null'] }
@@ -5180,7 +6065,7 @@ components:
         capacity: { type: [integer, 'null'] }
     PartnerDetail:
       type: object
-      description: 'Invitations, quotations and stats come from M2; bookings, reviews and settlements are empty until M3, tickets until M4. stats.bookings and stats.cancelled are 0 and stats.conversion null until M3.'
+      description: 'Invitations, quotations and stats come from M2; bookings, reviews and booking stats from M3 (stats.bookings = bookings not cancelled, stats.conversion = bookings / quotes in percent, null without quotes). Settlements stay empty (not built, M3 decision U2), tickets until M4.'
       required: [partner, stats, invitations, quotations, bookings, reviews, availability, settlements, tickets, activity, users]
       properties:
         partner: { $ref: '#/components/schemas/ServicePartner' }
@@ -5207,8 +6092,8 @@ components:
                   eventName: { type: string }
                   eventDate: { type: string, format: date }
         quotations: { type: array, items: { $ref: '#/components/schemas/QuotationSummary' }, description: 'Quotations with a submitted version, newest first (drafts stay hidden)' }
-        bookings: { type: array, items: { type: object } }
-        reviews: { type: array, items: { type: object } }
+        bookings: { type: array, items: { $ref: '#/components/schemas/BookingRow' }, description: BookingRow items of the events the caller can see }
+        reviews: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/Review' }, description: Newest first }
         availability: { type: array, items: { $ref: '#/components/schemas/PartnerAvailabilityEntry' } }
         settlements: { type: array, items: { type: object } }
         tickets: { type: array, items: { type: object } }
@@ -5834,14 +6719,14 @@ components:
         quotations: { type: array, items: { $ref: '#/components/schemas/QuotationSummary' }, description: 'Quotations with at least one submitted version (never partner drafts), oldest first' }
         proposals: { type: array, items: { $ref: '#/components/schemas/ProposalSummary' }, description: Newest first }
         decisions: { type: array, items: { $ref: '#/components/schemas/CustomerDecision' }, description: Oldest first }
-        bookings: { type: array, items: { type: object }, description: Empty until M3 }
-        payments: { type: array, items: { type: object }, description: Empty until M3 }
+        bookings: { type: array, items: { $ref: '#/components/schemas/BookingRow' } }
+        payments: { type: array, items: { type: object }, description: 'Always empty (payments are not built, M3 decision U1)' }
         tasks: { type: array, items: { $ref: '#/components/schemas/Task' } }
         conversations: { type: array, items: { type: object }, description: Empty until M4 }
         activity: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ActivityEntry' } }
         financial:
           type: object
-          description: Only with internal.finance.view; zeros until M3.
+          description: Only with internal.finance.view. Sums over the bookings not cancelled; received, outstanding and refunds stay 0 (payments are not built, M3 decision U1).
           properties:
             bookedValue: { type: integer }
             partnerPayable: { type: integer }
@@ -5957,7 +6842,7 @@ components:
         serviceAnswers: { type: object, additionalProperties: { type: object, additionalProperties: true } }
         attachments: { type: array, items: { $ref: '#/components/schemas/AppEventAttachment' } }
         status: { $ref: '#/components/schemas/AppEventStatus' }
-        statusMessage: { type: [string, 'null'] }
+        statusMessage: { type: [string, 'null'], description: 'While a customer cancellation request with active bookings is open: "Cancellation requested. CatApp will review your bookings and the applicable terms with you."' }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         submittedAt: { type: [string, 'null'], format: date-time }
@@ -5974,11 +6859,11 @@ components:
         serviceCategoryId: { type: string }
         status: { $ref: '#/components/schemas/AppServiceRequestStatus' }
         answers: { type: object, additionalProperties: true }
-        statusMessage: { type: [string, 'null'], description: '"Accepted in {title} – awaiting confirmation." while a proposal acceptance is live, else null' }
+        statusMessage: { type: [string, 'null'], description: '"Booked with {partner}." once the booking is confirmed, else "Accepted in {title} – awaiting confirmation." while a proposal acceptance is live, else null' }
         preferredPartnerId: { type: [string, 'null'] }
         acceptedQuotationId: { type: 'null', description: Retired in M2; always null }
         acceptedProposalId: { type: [string, 'null'], description: The proposal whose acceptance covers this service and is not released }
-        bookingId: { type: [string, 'null'], description: 'null until M3' }
+        bookingId: { type: [string, 'null'], description: "The service's live booking, if any" }
         alternativePartnerRequested: { type: boolean }
         invitations:
           type: array
@@ -6018,7 +6903,7 @@ components:
           description: |
             "Finish and submit your request" (draft), "Reply to CatApp's question" (clarification required) and
             "Review 1 option" / "Review {n} options" when availableQuotationCount > 0 and a service shows
-            `quotations_available`.
+            `quotations_available`, and "Rate your experience" while a completed booking of the event has no review (M3).
         unreadMessages: { type: integer, description: '0 until M4' }
     # --- M2: sourcing (M2 spec § 4.2, § 4.3, § 7.6)
     InvitationStatus:
@@ -6094,7 +6979,7 @@ components:
       required: [marks, bookings, dailyCapacity]
       properties:
         marks: { type: array, items: { $ref: '#/components/schemas/PartnerAvailabilityEntry' } }
-        bookings: { type: array, items: { type: object }, description: Empty until M3 }
+        bookings: { type: array, items: { $ref: '#/components/schemas/PartnerBookingRow' }, description: "The partner's active bookings in the range" }
         dailyCapacity: { type: integer }
     # --- M2: quotations (M2 spec § 4.3, § 4.4, § 7.5)
     QuotationStatus:
@@ -6504,10 +7389,10 @@ components:
             awaitingResponse: { type: integer }
             underReview: { type: integer }
             revisionRequested: { type: integer }
-            upcomingBookings: { type: integer, description: 0 until M3 }
+            upcomingBookings: { type: integer, description: Upcoming bookings (as /partner/bookings?filter=upcoming) }
             unreadMessages: { type: integer, description: 0 until M4 }
-        outstandingSettlement: { type: integer, description: 0 until M3 }
-        upcoming: { type: array, items: { type: object }, description: Empty until M3 }
+        outstandingSettlement: { type: integer, description: 'Always 0: settlements are not built (M3 decision U2)' }
+        upcoming: { type: array, items: { $ref: '#/components/schemas/PartnerBookingRow' }, maxItems: 5 }
         recentRequests: { type: array, items: { $ref: '#/components/schemas/PartnerRequestView' }, maxItems: 5 }
     CommissionRule:
       type: object
@@ -6927,3 +7812,497 @@ components:
         lineIds: { type: array, items: { type: string }, description: Required for partial; empty accept = whole package }
         optionalIds: { type: array, items: { type: string } }
         message: { type: string, maxLength: 2000 }
+    # ---------------------------------------------------------------- M3 core
+    BookingStatus:
+      type: string
+      enum: [confirmation_pending, partner_confirmation_pending, confirmed, preparation, in_progress, completed, reschedule_requested, cancellation_requested, cancelled, disputed]
+      description: |
+        Transitions (409 `This booking cannot move from "<from>" to "<to>".` otherwise):
+        confirmation_pending → partner_confirmation_pending | confirmed | cancellation_requested | cancelled;
+        partner_confirmation_pending → confirmation_pending | confirmed | cancellation_requested | cancelled;
+        confirmed → preparation | in_progress | reschedule_requested | cancellation_requested | disputed | completed;
+        preparation → in_progress | reschedule_requested | cancellation_requested | disputed | completed;
+        in_progress → completed | disputed; completed → disputed;
+        reschedule_requested → confirmed | cancellation_requested | cancelled;
+        cancellation_requested → confirmed | preparation | reschedule_requested | partner_confirmation_pending | confirmation_pending | disputed | cancelled;
+        disputed → confirmed | completed | cancellation_requested; cancelled is final.
+    BookingRevisionKind:
+      type: string
+      enum: [created, status, reschedule, partner_replaced, scope_change, note]
+    ChangeRequestType:
+      type: string
+      enum: [modification, cancellation]
+    ChangeRequestStatus:
+      type: string
+      enum: [submitted, in_review, approved, declined]
+    BookingRow:
+      type: object
+      description: Console `BookingRow`. `partnerPayable` / `margin` only with `internal.finance.view`; null fields are omitted.
+      required: [id, reference, eventId, eventReference, eventName, serviceCategoryId, serviceName, partnerId, partnerName, agreedAmount, status, partnerReconfirmed, version]
+      properties:
+        id: { type: string }
+        reference: { type: string, example: BKG-2026-0001 }
+        eventId: { type: string }
+        eventReference: { type: string }
+        eventName: { type: string }
+        customerName: { type: string }
+        serviceCategoryId: { type: string }
+        serviceName: { type: string }
+        partnerId: { type: string }
+        partnerName: { type: string }
+        serviceDate: { type: string, format: date }
+        startTime: { type: string, example: '18:00' }
+        location: { type: string }
+        agreedAmount: { type: integer, description: Paise }
+        partnerPayable: { type: integer, description: Paise; finance viewers only }
+        margin: { type: integer, description: 'Paise (agreedAmount − partnerPayable); finance viewers only' }
+        status: { $ref: '#/components/schemas/BookingStatus' }
+        partnerReconfirmed: { type: boolean }
+        executive: { $ref: '#/components/schemas/UserRef' }
+        version: { type: integer }
+    BookingRevision:
+      type: object
+      required: [id, kind, summary, byKind, byName, at]
+      properties:
+        id: { type: string }
+        kind: { $ref: '#/components/schemas/BookingRevisionKind' }
+        summary: { type: string, example: 'confirmation pending → confirmed' }
+        before: { type: [object, 'null'], additionalProperties: true }
+        after: { type: [object, 'null'], additionalProperties: true }
+        byKind: { type: string, enum: [staff, partner, customer, system] }
+        byId: { type: [string, 'null'] }
+        byName: { type: string }
+        at: { type: string, format: date-time }
+        reason: { type: [string, 'null'] }
+    Booking:
+      type: object
+      description: Console `Booking` (staff view). `partnerPayable` / `margin` only with `internal.finance.view`.
+      required: [id, reference, eventId, customerId, serviceRequestId, serviceCategoryId, partnerId, agreedAmount, status, scope, selectedOptionalIds, revisions, documents, version]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        eventId: { type: string }
+        customerId: { type: string }
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        partnerId: { type: string }
+        acceptedLineId: { type: [string, 'null'] }
+        proposalId: { type: [string, 'null'] }
+        proposalVersion: { type: [integer, 'null'] }
+        proposalLineId: { type: [string, 'null'] }
+        quotationId: { type: [string, 'null'] }
+        quotationVersion: { type: [integer, 'null'] }
+        decisionId: { type: [string, 'null'] }
+        packageName: { type: [string, 'null'] }
+        scope: { type: array, items: { type: string }, description: 'Inclusions, then "Optional: <title>" per selected extra' }
+        selectedOptionalIds: { type: array, items: { type: string } }
+        serviceDate: { type: [string, 'null'], format: date }
+        startTime: { type: [string, 'null'] }
+        location: { type: [string, 'null'] }
+        agreedAmount: { type: integer }
+        partnerPayable: { type: integer }
+        margin: { type: integer }
+        status: { $ref: '#/components/schemas/BookingStatus' }
+        statusBeforeCancellation: { oneOf: [{ $ref: '#/components/schemas/BookingStatus' }, { type: 'null' }] }
+        partnerAvailabilityReconfirmed: { type: boolean }
+        partnerConfirmedAt: { type: [string, 'null'], format: date-time }
+        confirmedAt: { type: [string, 'null'], format: date-time }
+        confirmedById: { type: [string, 'null'] }
+        completedAt: { type: [string, 'null'], format: date-time }
+        completedByPartnerAt: { type: [string, 'null'], format: date-time }
+        completionNote: { type: [string, 'null'] }
+        cancelledAt: { type: [string, 'null'], format: date-time }
+        cancellationReason: { type: [string, 'null'], description: '"<customer|partner|catapp>: <reason>"' }
+        disputeReason: { type: [string, 'null'] }
+        assignedExecutiveId: { type: [string, 'null'] }
+        revisions: { type: array, items: { $ref: '#/components/schemas/BookingRevision' }, description: Oldest first }
+        documents: { type: array, items: {}, maxItems: 0, description: Always empty in M3 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer }
+    ChangeRequest:
+      type: object
+      required: [id, bookingId, customerId, type, message, status, createdAt]
+      properties:
+        id: { type: string }
+        bookingId: { type: string }
+        customerId: { type: string }
+        type: { $ref: '#/components/schemas/ChangeRequestType' }
+        message: { type: string, minLength: 5, maxLength: 1000 }
+        status: { $ref: '#/components/schemas/ChangeRequestStatus' }
+        response: { type: [string, 'null'] }
+        decidedById: { type: [string, 'null'] }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Review:
+      type: object
+      required: [id, bookingId, partnerId, eventId, customerId, source, rating, verified, createdAt]
+      properties:
+        id: { type: string }
+        bookingId: { type: string }
+        partnerId: { type: string }
+        eventId: { type: string }
+        customerId: { type: string }
+        customerName: { type: [string, 'null'] }
+        source: { type: string, enum: [customer, staff] }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        text: { type: [string, 'null'], maxLength: 2000 }
+        quality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        punctuality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        communication: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        overallExperience: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        photoAttachmentIds: { type: array, items: { type: string } }
+        careRating: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        careComment: { type: [string, 'null'] }
+        verified: { type: boolean }
+        recordedById: { type: [string, 'null'], description: Staff user who recorded a staff-source review }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BookingDetail:
+      type: object
+      required: [booking, row, event, customer, partner, serviceRequirements, permissions, changeRequests]
+      properties:
+        booking: { $ref: '#/components/schemas/Booking' }
+        row: { $ref: '#/components/schemas/BookingRow' }
+        event:
+          type: object
+          properties:
+            id: { type: string }
+            reference: { type: string }
+            name: { type: string }
+            date: { type: [string, 'null'], format: date }
+            startTime: { type: [string, 'null'] }
+            location: { type: [string, 'null'] }
+            venueName: { type: [string, 'null'] }
+            guestCount: { type: [integer, 'null'] }
+        customer:
+          type: object
+          description: '`phone` / `email` only with customers.contact.view'
+          properties:
+            id: { type: string }
+            name: { type: string }
+            phone: { type: [string, 'null'] }
+            email: { type: [string, 'null'] }
+        partner:
+          type: object
+          properties:
+            id: { type: string }
+            businessName: { type: string }
+            contactName: { type: [string, 'null'] }
+            phone: { type: [string, 'null'] }
+            city: { type: [string, 'null'] }
+            dailyCapacity: { type: [integer, 'null'] }
+        quotationVersion:
+          type: [object, 'null']
+          additionalProperties: true
+          description: The booked quotation version's content plus `version`
+        serviceRequirements:
+          type: object
+          properties:
+            answers: { type: object, additionalProperties: true }
+            notes: { type: [string, 'null'] }
+            schema: { type: [object, 'null'], additionalProperties: true }
+        conflict: { type: [string, 'null'], example: 'The partner has blocked this date.' }
+        permissions:
+          type: object
+          required: [confirm, manage, seeFinance]
+          properties:
+            confirm: { type: boolean, description: bookings.confirm }
+            manage: { type: boolean, description: bookings.manage }
+            seeFinance: { type: boolean, description: internal.finance.view }
+        changeRequests: { type: array, items: { $ref: '#/components/schemas/ChangeRequest' } }
+        review: { oneOf: [{ $ref: '#/components/schemas/Review' }, { type: 'null' }] }
+    # ---------------------------------------------------------------- M3 admin
+    BookingWriteConflict:
+      type: object
+      required: [message]
+      description: |
+        409 body of a booking write: a stale version (`currentVersion` set, message "This record was changed by
+        someone else. Reload it and try again."), a refused transition or rule (message only), or a confirmation
+        blocked by a capacity conflict (`errors.override`).
+      properties:
+        message: { type: string }
+        currentVersion: { type: integer }
+        errors:
+          type: object
+          properties:
+            override: { type: array, items: { type: string } }
+    ChangeRequestRow:
+      allOf:
+        - $ref: '#/components/schemas/ChangeRequest'
+        - type: object
+          required: [bookingReference, bookingStatus, bookingVersion, eventId, eventReference, eventName, customerName, serviceCategoryId, serviceName, partnerId, partnerName]
+          properties:
+            bookingReference: { type: string }
+            bookingStatus: { $ref: '#/components/schemas/BookingStatus' }
+            bookingVersion: { type: integer }
+            eventId: { type: string }
+            eventReference: { type: string }
+            eventName: { type: string }
+            customerName: { type: string }
+            serviceCategoryId: { type: string }
+            serviceName: { type: string }
+            partnerId: { type: string }
+            partnerName: { type: string }
+    # ---------------------------------------------------------------- M3 partner
+    PartnerBookingRow:
+      type: object
+      description: |
+        Partner view of `BookingRow`. `agreedAmount` and `partnerPayable` are both the partner payable; no `margin`.
+        `customerName` is always "CatApp customer"; `eventName` is "{event category} · {event reference}"; `location`
+        is approximate (last comma-separated part) until the booking is confirmed-like. Null fields are omitted.
+      required: [id, reference, eventId, eventReference, eventName, customerName, serviceCategoryId, serviceName, partnerId, partnerName, location, agreedAmount, partnerPayable, status, partnerReconfirmed, version]
+      properties:
+        id: { type: string }
+        reference: { type: string, example: BKG-2026-0001 }
+        eventId: { type: string }
+        eventReference: { type: string }
+        eventName: { type: string, example: 'Wedding · EVT-2026-0001' }
+        customerName: { type: string, enum: [CatApp customer] }
+        serviceCategoryId: { type: string }
+        serviceName: { type: string }
+        partnerId: { type: string }
+        partnerName: { type: string }
+        serviceDate: { type: string, format: date }
+        startTime: { type: string, example: '18:00' }
+        location: { type: string }
+        agreedAmount: { type: integer, description: Paise — the partner payable }
+        partnerPayable: { type: integer, description: Paise }
+        status: { $ref: '#/components/schemas/BookingStatus' }
+        partnerReconfirmed: { type: boolean }
+        completedByPartnerAt: { type: string, format: date-time }
+        executive: { $ref: '#/components/schemas/UserRef' }
+        version: { type: integer, description: Send as If-Unmodified-Since-Version on writes }
+    PartnerBooking:
+      type: object
+      description: |
+        Partner view of `Booking`: no `customerId`, `margin` or `disputeReason`; `agreedAmount` = `partnerPayable`;
+        `location` approximate until confirmed-like; `cancellationReason` is "Cancellation requested" when set.
+        Revisions: `byName` "CatApp" and no `byId` unless written by one of the partner's users; customer price,
+        margin and customer keys removed from `before`/`after`; `created` → "Booking created", `scope_change` →
+        "Scope changed", `partner_replaced` → "Partner changed" (no values); reasons hidden on those kinds and on
+        status changes into or out of cancellation requested, cancelled or disputed.
+      required: [id, reference, eventId, serviceRequestId, serviceCategoryId, partnerId, agreedAmount, partnerPayable, status, scope, selectedOptionalIds, revisions, documents, version]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        eventId: { type: string }
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        partnerId: { type: string }
+        acceptedLineId: { type: string }
+        proposalId: { type: string }
+        proposalVersion: { type: integer }
+        proposalLineId: { type: string }
+        quotationId: { type: string }
+        quotationVersion: { type: integer }
+        decisionId: { type: string }
+        packageName: { type: string }
+        scope: { type: array, items: { type: string } }
+        selectedOptionalIds: { type: array, items: { type: string } }
+        serviceDate: { type: string, format: date }
+        startTime: { type: string }
+        location: { type: string }
+        agreedAmount: { type: integer, description: Paise — the partner payable }
+        partnerPayable: { type: integer }
+        status: { $ref: '#/components/schemas/BookingStatus' }
+        statusBeforeCancellation: { $ref: '#/components/schemas/BookingStatus' }
+        partnerAvailabilityReconfirmed: { type: boolean }
+        partnerConfirmedAt: { type: string, format: date-time }
+        confirmedAt: { type: string, format: date-time }
+        confirmedById: { type: string }
+        completedAt: { type: string, format: date-time }
+        completedByPartnerAt: { type: string, format: date-time }
+        completionNote: { type: string }
+        cancelledAt: { type: string, format: date-time }
+        cancellationReason: { type: string, enum: [Cancellation requested] }
+        assignedExecutiveId: { type: string }
+        revisions: { type: array, items: { $ref: '#/components/schemas/BookingRevision' }, description: 'Oldest first, redacted' }
+        documents: { type: array, items: {}, maxItems: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer }
+    PartnerReview:
+      type: object
+      description: The booking's review without the customer's identity or the care fields.
+      required: [id, bookingId, rating, verified]
+      properties:
+        id: { type: string }
+        bookingId: { type: string }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        text: { type: [string, 'null'] }
+        quality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        punctuality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        communication: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        overallExperience: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        verified: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PartnerBookingDetail:
+      type: object
+      required: [booking, row, event, customer, partner, serviceRequirements, conflict, permissions, coordinator, review]
+      properties:
+        booking: { $ref: '#/components/schemas/PartnerBooking' }
+        row: { $ref: '#/components/schemas/PartnerBookingRow' }
+        event:
+          type: object
+          description: '`location` approximate and `venueName` absent until the booking is confirmed-like.'
+          properties:
+            id: { type: string }
+            reference: { type: string }
+            name: { type: string, example: 'Wedding · EVT-2026-0001' }
+            date: { type: string, format: date }
+            startTime: { type: string }
+            location: { type: string }
+            venueName: { type: string }
+            guestCount: { type: integer }
+        customer:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string, enum: [''] }
+            name: { type: string, example: 'CatApp customer (EVT-2026-0001)' }
+        partner:
+          type: object
+          properties:
+            id: { type: string }
+            businessName: { type: string }
+            contactName: { type: [string, 'null'] }
+            phone: { type: [string, 'null'] }
+            city: { type: [string, 'null'] }
+            dailyCapacity: { type: [integer, 'null'] }
+        quotationVersion: { type: [object, 'null'], additionalProperties: true, description: The partner's booked quotation version content plus `version` }
+        serviceRequirements:
+          type: object
+          properties:
+            answers: { type: object, additionalProperties: true }
+            notes: { type: [string, 'null'] }
+            schema: { type: [object, 'null'], additionalProperties: true }
+        conflict: { type: [string, 'null'], example: 'The partner already has 2 booking(s) on this date (capacity 2).' }
+        permissions:
+          type: object
+          required: [confirm, manage, seeFinance]
+          properties:
+            confirm: { type: boolean, enum: [false] }
+            manage: { type: boolean, enum: [false] }
+            seeFinance: { type: boolean, enum: [true] }
+        coordinator:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string, description: 'The booking''s executive, else "CatApp care team"' }
+        review: { oneOf: [{ $ref: '#/components/schemas/PartnerReview' }, { type: 'null' }] }
+    # ---------------------------------------------------------------- M3 app
+    AppBookingStatus:
+      type: string
+      description: |
+        Customer-facing booking status. confirmation_pending / partner_confirmation_pending → pending_confirmation;
+        confirmed / preparation / in_progress / disputed → confirmed (disputed message "We're looking into it.");
+        reschedule_requested → modification_requested, and so does a confirmed booking with an open modification
+        request; cancellation_requested, cancelled, completed as is.
+      enum: [pending_confirmation, confirmed, modification_requested, cancellation_requested, cancelled, completed]
+    AppPartnerSnapshot:
+      type: object
+      description: Owner view; viewers get only partnerId, displayName and verified. Never a phone number.
+      required: [partnerId, displayName, verified]
+      properties:
+        partnerId: { type: string }
+        displayName: { type: string }
+        logoUrl: { type: [string, 'null'] }
+        verified: { type: boolean }
+        rating: { type: [number, 'null'], description: 'Mean of verified reviews, 1 decimal' }
+        reviewCount: { type: integer }
+    AppBookingChangeRequest:
+      type: object
+      required: [id, type, message, status, createdAt]
+      properties:
+        id: { type: string }
+        type: { $ref: '#/components/schemas/ChangeRequestType' }
+        message: { type: string }
+        status: { $ref: '#/components/schemas/ChangeRequestStatus' }
+        createdAt: { type: string, format: date-time }
+        response: { type: [string, 'null'], description: 'Reply from CatApp once decided' }
+    AppBooking:
+      type: object
+      required: [id, reference, eventId, serviceRequestId, serviceCategoryId, partner, packageName, agreedAmount, status, payments, termsAndConditions, cancellationTerms, inclusions, requests, createdAt, statusMessage, version]
+      properties:
+        id: { type: string }
+        reference: { type: string, description: 'BKG-YYYY-NNNN' }
+        eventId: { type: string }
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        proposalId: { type: [string, 'null'] }
+        partner: { $ref: '#/components/schemas/AppPartnerSnapshot' }
+        packageName: { type: string }
+        agreedAmount: { type: integer, description: 'Paise, tax inclusive' }
+        status: { $ref: '#/components/schemas/AppBookingStatus' }
+        serviceDate: { type: [string, 'null'], format: date }
+        startTime: { type: [string, 'null'], description: 'HH:mm' }
+        location: { type: [string, 'null'] }
+        payments: { type: array, maxItems: 0, items: { type: object }, description: Always empty (payments are handled outside CatApp) }
+        paymentNote: { type: string, example: 'CatApp will share payment details with you.' }
+        termsAndConditions: { type: array, items: { type: string }, description: 'The pinned quotation version terms, one entry per line' }
+        cancellationTerms:
+          type: string
+          description: The pinned quotation version's cancellation terms, else "No specific cancellation terms were shared. CatApp will explain any charges before approving a cancellation."
+        inclusions: { type: array, items: { type: string }, description: 'Package inclusions plus "Optional: {title}" per chosen extra' }
+        requests: { type: array, items: { $ref: '#/components/schemas/AppBookingChangeRequest' } }
+        createdAt: { type: string, format: date-time }
+        confirmedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        reviewId: { type: [string, 'null'] }
+        statusMessage:
+          type: string
+          description: |
+            Server-made: "CatApp is confirming availability and booking details." · "Confirmed by CatApp." ·
+            "We're looking into it." · "CatApp is confirming the new arrangements with the partner." ·
+            "Change requested. CatApp will confirm with the partner." · "Cancellation requested. CatApp will review it
+            against the cancellation terms." · "This booking was cancelled." · "Service completed. Thank you for
+            booking with CatApp."
+        version: { type: integer, description: Optional If-Unmodified-Since-Version for change requests }
+    AppChangeRequestInput:
+      type: object
+      required: [type, message]
+      properties:
+        type: { $ref: '#/components/schemas/ChangeRequestType' }
+        message: { type: string, minLength: 5, maxLength: 1000 }
+    AppReview:
+      type: object
+      required: [id, bookingId, eventId, rating, text, photos, source, createdAt]
+      properties:
+        id: { type: string }
+        bookingId: { type: string }
+        eventId: { type: string }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        text: { type: string, maxLength: 2000 }
+        quality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        punctuality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        communication: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        overallExperience: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        photos: { type: array, items: { $ref: '#/components/schemas/Attachment' } }
+        careRating: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        careComment: { type: [string, 'null'] }
+        source: { type: string, enum: [customer, staff] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    AppReviewInput:
+      type: object
+      required: [rating]
+      properties:
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        text: { type: [string, 'null'], maxLength: 2000 }
+        quality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        punctuality: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        communication: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        overallExperience: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        photos:
+          type: array
+          maxItems: 10
+          description: Attachment ids (or `{id}` objects) of the account's own uploads with customer visibility. `photoAttachmentIds` is accepted as an alias.
+          items:
+            oneOf:
+              - { type: string }
+              - { type: object, required: [id], properties: { id: { type: string } } }
+        careRating: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+        careComment: { type: [string, 'null'], maxLength: 1000 }

@@ -30,7 +30,10 @@ use Illuminate\Validation\ValidationException;
  */
 final class PartnerList
 {
-    /** PartnerRow key => column. Figures that are constant in M1 sort by name. */
+    /**
+     * PartnerRow key => column. Figures without a column sort by name;
+     * `activeBookings` sorts by the live count (see `page()`).
+     */
     private const SORTS = [
         'businessName' => 'business_name',
         'reference' => 'reference',
@@ -94,7 +97,17 @@ final class PartnerList
                 ->orWhereRaw('LOWER(city) LIKE ?', [$like]));
         }
 
-        $q->applySort($query, self::SORTS, 'business_name', 'asc');
+        if ($q->sort === 'activeBookings') {
+            // Bookings not cancelled or completed (PartnerStats `active`).
+            $query->orderBy(
+                DB::table('bookings')->selectRaw('count(*)')
+                    ->whereColumn('bookings.partner_id', 'service_partners.id')
+                    ->whereNotIn('bookings.status', ['cancelled', 'completed']),
+                $q->dir,
+            );
+        } else {
+            $q->applySort($query, self::SORTS, 'business_name', 'asc');
+        }
         $query->orderBy('business_name')->orderBy('id');
 
         if ($near === null) {

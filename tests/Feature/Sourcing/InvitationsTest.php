@@ -320,10 +320,12 @@ it('computes partner stats from invitations and quotations', function () {
     sourcingInvitation(sourcingServiceRequest(sourcingVerifiedEvent()), $p, ['status' => InvitationStatus::WithdrawnByAdmin]);
 
     expect(PartnerStats::for($p->id))->toBe([
-        'requests' => 3, 'quotes' => 1, 'responseRate' => 67, 'avgResponseHours' => 3.0, 'rating' => 4.2, 'completed' => 0,
+        'requests' => 3, 'quotes' => 1, 'responseRate' => 67, 'avgResponseHours' => 3.0, 'rating' => 4.2,
+        'reviewCount' => $p->refresh()->rating_count, 'bookings' => 0, 'completed' => 0, 'cancelled' => 0, 'active' => 0,
     ]);
     expect(PartnerStats::for(sourcingPartner()->id))->toBe([
-        'requests' => 0, 'quotes' => 0, 'responseRate' => null, 'avgResponseHours' => null, 'rating' => null, 'completed' => 0,
+        'requests' => 0, 'quotes' => 0, 'responseRate' => null, 'avgResponseHours' => null, 'rating' => null,
+        'reviewCount' => 0, 'bookings' => 0, 'completed' => 0, 'cancelled' => 0, 'active' => 0,
     ]);
     expect(DB::table('quotation_requests')->where('partner_id', $p->id)->count())->toBe(4);
 });

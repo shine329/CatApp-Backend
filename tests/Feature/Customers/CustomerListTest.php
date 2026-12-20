@@ -186,6 +186,11 @@ it('takes event figures from the CustomerEvents port', function () {
 
         public function recordCustomerActivity(Customer $customer, string $title, ?string $detail, User $actor): void {}
 
+        public function bookingRows(Customer $customer, User $viewer): array
+        {
+            return [];
+        }
+
         public function moveToCustomer(Customer $source, Customer $target): array
         {
             return ['events' => 0, 'bookings' => 0, 'payments' => 0, 'tickets' => 0, 'conversations' => 0];
