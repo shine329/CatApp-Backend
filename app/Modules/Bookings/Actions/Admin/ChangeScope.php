@@ -10,6 +10,7 @@ use App\Modules\Bookings\Support\BookingActor;
 use App\Modules\Bookings\Support\BookingEffects;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
+use App\Shared\Alerts\PartnerAlert;
 use App\Shared\Money\Money;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -76,7 +77,7 @@ final class ChangeScope
             Audit::record('booking.scope_changed', $booking, before: $before, after: $after, reason: $reason, actor: $actor, entityLabel: $booking->reference);
             BookingEffects::activity($booking, "{$booking->reference}: scope changed", null, $by, customerVisible: true);
             $n = $booking->revisions()->where('kind', RevisionKind::ScopeChange->value)->count();
-            BookingEffects::notifyPartnerUsers($booking, "Booking scope changed: {$booking->reference}", 'CatApp changed what this booking includes. Check the booking for details.', "scope:{$booking->id}:{$n}", $actor);
+            BookingEffects::notifyPartnerUsers($booking, "Booking scope changed: {$booking->reference}", 'CatApp changed what this booking includes. Check the booking for details.', "scope:{$booking->id}:{$n}", $actor, alert: PartnerAlert::BOOKING_CHANGED, alertNote: 'CatApp changed what this booking includes. Please check the booking for details.');
             BookingEffects::customerOutbox($booking, BookingEffects::CUSTOMER_BOOKING_CHANGED, ['change' => 'scope_changed', 'agreedAmount' => $agreed]);
         });
     }

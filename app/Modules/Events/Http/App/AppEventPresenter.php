@@ -11,11 +11,13 @@ use App\Modules\Events\Domain\TaskStatus;
 use App\Modules\Events\Models\ActivityEntry;
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Models\ServiceRequest;
+use App\Modules\Events\Support\CatalogNames;
 use App\Modules\Events\Support\EventAttachments;
 use App\Modules\Events\Support\EventCoordinates;
 use App\Modules\Events\Support\JsonObject;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Proposals\Integration\CustomerOffers;
+use App\Modules\Quotations\Integration\CustomerQuotations;
 use App\Modules\Sourcing\Integration\CustomerInvitations;
 use Illuminate\Support\Facades\DB;
 use stdClass;
@@ -127,21 +129,29 @@ final class AppEventPresenter
     /**
      * `AppServiceRequest`. With a live acceptance (M2 spec § 7.6):
      * `acceptedProposalId` and "Accepted in {title} – awaiting confirmation.";
-     * `acceptedQuotationId` is retired (always null). M3: `bookingId` = the
+     * `acceptedQuotationId` (M3b, below). M3: `bookingId` = the
      * service's booking that is not cancelled; once that booking is confirmed
      * (or later), the message becomes "Booked with {partner}." (mobile mock).
      *
-     * @param  array{proposalId: string, title: string}|null  $accepted  the service request's unreleased acceptance
+     * M3b: a quotation accepted directly sets `acceptedQuotationId` ("You
+     * accepted {package} – awaiting confirmation."); `customerQuotationCount`
+     * = customer-visible quotations; with some, and no acceptance or booking,
+     * the message is "{n} quotation(s) ready to compare.".
+     *
+     * @param  array{proposalId: string|null, quotationId?: string|null, title: string}|null  $accepted  the service request's unreleased acceptance
      * @param  list<array<string, mixed>>  $invitations  partners invited for this service (`CustomerInvitations`)
      * @param  array{id: string, status: string, partnerName: string}|null  $booking  the service's live booking
      * @return array<string, mixed>
      */
-    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null, array $invitations = [], ?array $booking = null): array
+    public static function serviceRequest(ServiceRequest $sr, ?array $accepted = null, array $invitations = [], ?array $booking = null, int $quotationCount = 0): array
     {
         $status = $booking !== null ? BookingStatus::tryFrom($booking['status']) : null;
+        $direct = $accepted !== null && ($accepted['quotationId'] ?? null) !== null;
         $message = match (true) {
             $status !== null && $status !== BookingStatus::CancellationRequested && ! $status->isPending() && $status->isActive() => "Booked with {$booking['partnerName']}.",
+            $direct => 'You accepted '.($accepted['title'] !== '' ? $accepted['title'] : 'a quotation').' – awaiting confirmation.',
             $accepted !== null => "Accepted in {$accepted['title']} – awaiting confirmation.",
+            $booking === null && ! $sr->isCancelled() && $quotationCount > 0 => $quotationCount === 1 ? '1 quotation ready to compare.' : "{$quotationCount} quotations ready to compare.",
             default => null,
         };
 
@@ -153,9 +163,10 @@ final class AppEventPresenter
             'answers' => JsonObject::out($sr->answers),
             'statusMessage' => $message,
             'preferredPartnerId' => $sr->preferred_partner_id,
-            'acceptedQuotationId' => null,
+            'acceptedQuotationId' => $accepted['quotationId'] ?? null,
             'acceptedProposalId' => $accepted['proposalId'] ?? null,
             'bookingId' => $booking['id'] ?? null,
+            'customerQuotationCount' => $quotationCount,
             'alternativePartnerRequested' => $sr->alternative_partner_requested,
             'invitations' => $invitations,
             'createdAt' => $sr->created_at?->toIso8601ZuluString(),
@@ -176,8 +187,9 @@ final class AppEventPresenter
         $accepted = CustomerOffers::acceptedByServiceRequest($e->id);
         $invitations = CustomerInvitations::byServiceRequest($e->id);
         $bookings = self::liveBookings($e->id);
+        $quotations = CustomerQuotations::visibleCountsByServiceRequest($e->id);
 
-        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null, $invitations[$sr->id] ?? [], $bookings[$sr->id] ?? null))->all());
+        return array_values($srs->map(fn (ServiceRequest $sr): array => self::serviceRequest($sr, $accepted[$sr->id] ?? null, $invitations[$sr->id] ?? [], $bookings[$sr->id] ?? null, $quotations[$sr->id] ?? 0))->all());
     }
 
     /**
@@ -225,7 +237,9 @@ final class AppEventPresenter
      * `EventSummary` list item. `availableQuotationCount` = packages of live,
      * unexpired proposals the customer can respond to; with any, and a service
      * showing `quotations_available`, `pendingActions` gains "Review {n}
-     * option(s)" (M2 spec § 7.6).
+     * option(s)" (M2 spec § 7.6). M3b: plus the customer-visible quotations,
+     * and "Compare {n} quotation(s) for {service}" per service that has some
+     * and no acceptance or booking.
      *
      * @param  list<array{attachment: Attachment, addedByType: string, addedById: string|null, serviceCategoryId: string|null}>|null  $links
      * @return array<string, mixed>
@@ -244,6 +258,16 @@ final class AppEventPresenter
         if ($options > 0 && array_filter($serviceRequests, fn (array $sr): bool => $sr['status'] === 'quotations_available') !== []) {
             $pending[] = $options === 1 ? 'Review 1 option' : "Review {$options} options";
         }
+        // M3b: customer-visible quotations count as options too; one "Compare" prompt per service without a booking.
+        $quotations = 0;
+        foreach ($serviceRequests as $sr) {
+            $n = (int) $sr['customerQuotationCount'];
+            $quotations += $n;
+            if ($n > 0 && $sr['bookingId'] === null && $sr['acceptedProposalId'] === null && $sr['acceptedQuotationId'] === null) {
+                $service = CatalogNames::service((string) $sr['serviceCategoryId']);
+                $pending[] = $n === 1 ? "Compare 1 quotation for {$service}" : "Compare {$n} quotations for {$service}";
+            }
+        }
         // M3: no payment actions (user decision U4); one review prompt for completed, unreviewed bookings.
         if (! $e->is_draft && self::unreviewedCompletedBookings($e->id) > 0) {
             $pending[] = self::RATE_EXPERIENCE;
@@ -252,7 +276,7 @@ final class AppEventPresenter
         return [
             'event' => self::event($e, $accountId, $links),
             'serviceRequests' => $serviceRequests,
-            'availableQuotationCount' => $options,
+            'availableQuotationCount' => $options + $quotations,
             'pendingActions' => $pending,
             'unreadMessages' => 0,
         ];

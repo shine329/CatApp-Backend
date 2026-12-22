@@ -16,6 +16,9 @@ use App\Modules\Identity\Domain\UserStatus;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionHolders;
 use App\Modules\Proposals\Support\ProposalEffects;
+use App\Shared\Alerts\PartnerAlert;
+use App\Shared\Alerts\PartnerAlerts;
+use App\Shared\Money\Money;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -91,8 +94,11 @@ final class BookingEffects
      *
      * @param  array<string, mixed>  $payload
      */
-    public static function notifyPartnerUsers(Booking $booking, string $title, string $body, string $dedupeKey, ?User $actor, string $type = self::BOOKING_CONFIRMED, ?string $link = null, ?string $partnerId = null, array $payload = []): void
+    public static function notifyPartnerUsers(Booking $booking, string $title, string $body, string $dedupeKey, ?User $actor, string $type = self::BOOKING_CONFIRMED, ?string $link = null, ?string $partnerId = null, array $payload = [], ?string $alert = null, ?string $alertKey = null, ?string $alertNote = null): void
     {
+        if ($alert !== null) {
+            self::alertPartner($booking, $alert, $alertKey ?? $dedupeKey, $partnerId, $alertNote);
+        }
         /** @var list<string> $ids */
         $ids = User::query()
             ->where('partner_id', $partnerId ?? $booking->partner_id)
@@ -101,6 +107,47 @@ final class BookingEffects
             ->pluck('id')
             ->all();
         Outbox::toUsers($type, $ids, $title, $body, $link ?? "/partner/bookings/{$booking->id}", $dedupeKey, $actor, $payload + self::payload($booking));
+    }
+
+    /**
+     * Partner alert (email, M3b § B2) about the booking: `booking_confirm_request`,
+     * `booking_changed` or `booking_confirmed`, to `$partnerId` (default the
+     * booking's partner). Service, event reference, date, city (never the
+     * venue or the customer) and — for the booking's current partner — their
+     * own amount. Sent after commit and after the response; deduped by `$dedupeKey`.
+     */
+    public static function alertPartner(Booking $booking, string $type, string $dedupeKey, ?string $partnerId = null, ?string $note = null): void
+    {
+        $current = $partnerId === null || $partnerId === $booking->partner_id;
+        /** @var object{reference: string|null, location: string|null}|null $event */
+        $event = DB::table('events')->where('id', $booking->event_id)->first(['reference', 'location']);
+        $lines = PartnerAlert::facts(
+            CatalogNames::service($booking->service_category_id),
+            $event?->reference,
+            $booking->dateString(),
+            $event?->location,
+            $current ? Money::formatInr($booking->partner_payable) : null,
+        );
+        $ref = $booking->reference;
+        [$subject, $headline, $label] = match ($type) {
+            PartnerAlert::BOOKING_CONFIRM_REQUEST => ["Please confirm booking {$ref}", 'A customer has booked you through CatApp. Please confirm your availability in the partner workspace.', 'Confirm availability'],
+            PartnerAlert::BOOKING_CONFIRMED => ["Booking {$ref} is confirmed", 'CatApp has confirmed this booking with the customer.', 'View booking'],
+            default => ["Booking {$ref} was updated", 'There is an update to this booking.', 'View booking'],
+        };
+        if ($note !== null && $note !== '') {
+            $headline = $note;
+        }
+
+        PartnerAlerts::send(new PartnerAlert(
+            partnerId: $partnerId ?? $booking->partner_id,
+            type: $type,
+            subject: $subject,
+            headline: $headline,
+            lines: $lines,
+            actionLabel: $label,
+            actionPath: $current ? "/partner/bookings/{$booking->id}" : '/partner/bookings',
+            dedupeKey: "{$type}:{$dedupeKey}",
+        ));
     }
 
     /**

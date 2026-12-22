@@ -219,8 +219,9 @@ it('shows respondable options, the accepted proposal and releases it when the se
 
     $summary = collect(eventsApp($app['token'], 'GET', '/events')->assertOk()->json('data'))->firstWhere('event.id', $event->id);
     expect($summary['serviceRequests'][0]['status'])->toBe('quotations_available')
-        ->and($summary['availableQuotationCount'])->toBe(1)
-        ->and($summary['pendingActions'])->toBe(['Review 1 option']);
+        // M3b: the approved quotation is also customer-visible (1 package + 1 quotation).
+        ->and($summary['availableQuotationCount'])->toBe(2)
+        ->and($summary['pendingActions'])->toBe(['Review 1 option', 'Compare 1 quotation for Catering']);
 
     proposalsAccepted($proposal);
     app(BackfillBookings::class)->run();

@@ -193,6 +193,7 @@ final class BookingPresenter
             'serviceCategoryId' => $b->service_category_id,
             'partnerId' => $b->partner_id,
             'acceptedLineId' => $b->accepted_line_id,
+            'source' => $b->source,
             'proposalId' => $b->proposal_id,
             'proposalVersion' => $b->proposal_version,
             'proposalLineId' => $b->proposal_line_id,

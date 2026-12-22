@@ -63,7 +63,7 @@ it('creates one confirmation-pending booking per accepted line with the line fig
     $audit = DB::table('audit_logs')->where('action', 'booking.created')->where('entity_id', $b->id)->sole();
     expect(json_decode((string) $audit->after, true))->toEqual([
         'proposal' => $s['proposal']->reference, 'version' => 1, 'quotation' => $s['quotations']['catering']->reference,
-        'quotationVersion' => 1, 'agreedAmount' => 10_584_000,
+        'quotationVersion' => 1, 'agreedAmount' => 10_584_000, 'source' => 'proposal',
     ])->and($audit->entity_type)->toBe('bookings');
     $activity = ActivityEntry::query()->where('subject_type', 'booking')->where('subject_id', $b->id)->sole();
     expect($activity->title)->toBe("Booking {$b->reference} created — confirmation pending")

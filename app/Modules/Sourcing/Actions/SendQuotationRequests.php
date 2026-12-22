@@ -144,6 +144,7 @@ final class SendQuotationRequests
                     $actor,
                     ['invitationId' => $inv->id],
                 );
+                SourcingOutbox::alertRequest($inv, $event, $sr->service_category_id);
                 EventActivity::record(
                     $event->id,
                     'invitation',

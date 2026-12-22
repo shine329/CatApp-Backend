@@ -15,6 +15,7 @@ use App\Modules\Events\Support\AutoTasks;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
 use App\Modules\Proposals\Actions\ReleaseAcceptedLines;
+use App\Shared\Alerts\PartnerAlert;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -109,6 +110,8 @@ final class DecideCancellation
             BookingLifecycle::service($booking).' on '.($booking->dateString() ?? 'TBC').' is cancelled.',
             "cancelled:{$booking->id}",
             $actor,
+            alert: PartnerAlert::BOOKING_CHANGED,
+            alertNote: 'This booking is cancelled.',
         );
         BookingEffects::customerOutbox($booking, BookingEffects::CUSTOMER_BOOKING_CHANGED, ['change' => 'cancelled']);
     }

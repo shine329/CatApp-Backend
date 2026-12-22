@@ -222,6 +222,16 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 - No `review_photo` upload purpose yet; review photos accept the customer's own customer-visible uploads.
 - No support phone setting, so the partner's coordinator shows a name only.
 
+## M3b — Direct quotations & partner alerts (21 Dec 2026)
+
+### Built
+
+- **Customer-visible quotations.** A quotation is shown in the app when it is approved at its current version, has an active customer price with no pricing pending, is in date, is not hidden by staff, and its service and event are open and unbooked (`CustomerVisibility`). Columns `customer_hidden_at/_by_id/_reason` and `customer_first_shown_at` on `quotations`; already-approved quotations were backfilled as shown (no retroactive emails).
+- **Customer (`/app`)**: `GET service-requests/{id}/quotations`, `GET quotations/{id}`, `POST quotations/{id}/accept` (Idempotency-Key required; `version` must match, optional extras). Accepting creates an accepted line and a booking with `source = quotation` (proposal and decision columns are now nullable), asks the partner to confirm, supersedes the other quotations for the service, and tells the executive. The app only sees the customer price; never partner payable, commission, margin, pricing reasons, internal notes or partner contact (contract test). Event summaries count visible quotations and add "Compare {n} quotation(s) for {service}".
+- **Staff (`/admin`)**: `POST quotations/{id}/customer-visibility` (hide with a reason / show again; `quotations.review` or `quotations.approve`); quotation list rows carry `customerVisible`, detail carries `customerVisibility` and `acceptedByCustomer`; bookings carry `source`.
+- **Partner alerts by email** (`app/Shared/Alerts`): new quotation request, quotation shown to the customer, not selected, please confirm booking, booking confirmed, booking updated. Sent after commit and after the response, deduplicated in `partner_alert_log`, never containing the customer's name, phone, email or venue. `PARTNER_PORTAL_URL` and `PARTNER_ALERT_CHANNELS` (only `email` today) configure them; partners only receive them once a Resend domain is verified.
+- No new permissions.
+
 ## Opt-in: Super Admin without MFA (16 Dec 2026)
 
 At the owner's request, `MFA_SKIP_SUPER_ADMIN=true` (config `catapp.mfa.skip_super_admin`, off by default) lets a Super Admin who has not enrolled TOTP sign in with the password alone. This is an exception to § 15 #9. Each such sign-in writes `auth.mfa_skipped` to the audit log. Other staff, and enrolled Super Admins, still need a code. Covered by `tests/Feature/Identity/MfaSkipSuperAdminTest.php`. Remove the variable before real customers use the system.

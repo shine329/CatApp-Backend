@@ -20,6 +20,7 @@ use App\Modules\Quotations\Domain\PricingStatus;
 use App\Modules\Quotations\Domain\QuotationStatus;
 use App\Modules\Quotations\Domain\QuotationVersionKind;
 use App\Modules\Quotations\Models\PricingDecision;
+use App\Modules\Quotations\Support\CustomerVisibility;
 use App\Modules\Quotations\Support\QuotationActivity;
 use App\Modules\Quotations\Support\QuotationCommission;
 use App\Modules\Quotations\Support\QuotationNotifications;
@@ -174,6 +175,9 @@ final class ApproveQuotation
                     $actor,
                 );
             }
+
+            // M3b: visible to the customer at once (when every rule holds); the partner is emailed the first time.
+            CustomerVisibility::markShownIfVisible($q);
 
             $this->status->refresh($event);
         });

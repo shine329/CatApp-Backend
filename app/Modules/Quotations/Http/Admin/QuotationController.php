@@ -15,9 +15,11 @@ use App\Modules\Quotations\Actions\Admin\RecordNegotiatedVersion;
 use App\Modules\Quotations\Actions\Admin\RejectQuotation;
 use App\Modules\Quotations\Actions\Admin\RequestRevision;
 use App\Modules\Quotations\Actions\Admin\SetCustomerPrice;
+use App\Modules\Quotations\Actions\Admin\SetCustomerVisibility;
 use App\Modules\Quotations\Actions\Admin\StartReview;
 use App\Modules\Quotations\Models\Quotation;
 use App\Modules\Quotations\Queries\QuotationList;
+use App\Modules\Quotations\Support\CustomerVisibility;
 use App\Modules\Quotations\Support\QuotationDetails;
 use App\Modules\Quotations\Support\QuotationSummaries;
 use App\Modules\Quotations\Support\StaffQuotations;
@@ -36,6 +38,7 @@ final class QuotationController
         /** @var list<Quotation> $items */
         $items = $page->items();
         $summaries = QuotationSummaries::many($items);
+        $visibility = CustomerVisibility::reasons($items);
 
         $rows = [];
         foreach ($items as $i => $q) {
@@ -48,6 +51,7 @@ final class QuotationController
                 'eventName' => $e->name,
                 'eventDate' => $e->dateString(),
                 'executive' => UserRef::of($e->executive),
+                'customerVisible' => ($visibility[$q->id] ?? null) === CustomerVisibility::VISIBLE,
             ], fn ($v) => $v !== null);
         }
 
@@ -117,6 +121,14 @@ final class QuotationController
     public function pricing(Request $request, string $id, SetCustomerPrice $set): JsonResponse
     {
         return ApiResponse::data($set($id, $request->json('customerPrice'), $request->input('reason'), self::viewer($request)));
+    }
+
+    /** `POST /admin/quotations/{id}/customer-visibility` `{visible, reason?}` → `{customerVisibility, version}` (M3b § A1). */
+    public function customerVisibility(Request $request, string $id, SetCustomerVisibility $set): JsonResponse
+    {
+        $q = $set($request, $id, self::viewer($request));
+
+        return ApiResponse::data(['customerVisibility' => CustomerVisibility::block($q), 'version' => $q->version]);
     }
 
     public function decideOverride(Request $request, string $id, string $pricingId, DecideOverride $decide): JsonResponse

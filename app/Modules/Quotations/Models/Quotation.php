@@ -37,6 +37,10 @@ use Illuminate\Support\Carbon;
  * @property string|null $alternative_of root quotation of a group of alternatives
  * @property array<string, mixed>|null $revision_request `{message, at, byName, lineComments?}`
  * @property Carbon|null $submitted_at
+ * @property Carbon|null $customer_hidden_at staff hid it from the customer (M3b § A1)
+ * @property string|null $customer_hidden_by_id
+ * @property string|null $customer_hidden_reason internal only
+ * @property Carbon|null $customer_first_shown_at first time it became customer-visible
  * @property int $version
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -74,6 +78,8 @@ class Quotation extends Model
             'approved_version' => 'integer',
             'revision_request' => 'array',
             'submitted_at' => 'datetime',
+            'customer_hidden_at' => 'datetime',
+            'customer_first_shown_at' => 'datetime',
             'version' => 'integer',
         ];
     }

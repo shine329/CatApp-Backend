@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.4.0-m3
+  version: 0.5.0-m3b
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
@@ -3749,6 +3749,53 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/quotations/{id}/customer-visibility:
+    post:
+      tags: [Quotations]
+      operationId: setQuotationCustomerVisibility
+      summary: Hide a quotation from the customer, or show it again (quotations.review or quotations.approve)
+      description: |
+        M3b. Hiding needs a reason (422 "Say why the customer should not see this quotation."); `visible` must be a
+        boolean (422 "Choose whether the customer can see this quotation."). 409 "The customer has already accepted
+        this quotation." when hiding a live acceptance. Asking for the current state changes nothing. Showing again
+        only clears the staff hide; the other rules (approved, priced, in date, service open) still apply. The first
+        time a quotation becomes visible the partner gets the `quotation_visible` email. Audit
+        `quotation.customer_hidden` / `quotation.customer_shown`; internal activity entry.
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IfUnmodifiedSinceVersion' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [visible]
+              properties:
+                visible: { type: boolean }
+                reason: { type: string, maxLength: 1000, description: Required when `visible` is false }
+      responses:
+        '200':
+          description: The quotation's visibility and new version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [customerVisibility, version]
+                    properties:
+                      customerVisibility: { $ref: '#/components/schemas/CustomerVisibility' }
+                      version: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '428': { $ref: '#/components/responses/StaleVersion' }
   /admin/quotations/{id}/approve:
     post:
       tags: [Quotations]
@@ -4458,6 +4505,99 @@ paths:
                       proposal: { $ref: '#/components/schemas/AppProposal' }
                       decision: { $ref: '#/components/schemas/AppDecision' }
                       bookings: { type: array, items: { $ref: '#/components/schemas/AppBooking' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ==================================================================== M3b: customer-visible quotations (M3B spec § A)
+  /app/service-requests/{id}/quotations:
+    get:
+      tags: [App]
+      operationId: appServiceRequestQuotations
+      summary: The quotations the customer can see for a service (owner only)
+      description: |
+        Visible quotations (approved at their current version, active customer price, no pricing pending, in date,
+        not hidden by staff, service and event open and unbooked) plus the one the customer accepted, cheapest first.
+        `[]` for draft events. 404 "Service request not found." for another customer's service. Only the customer
+        price is shown: never partner payable, commission, margin, pricing reasons, internal notes or partner contact.
+      security: [{ customerToken: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Quotations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { type: array, items: { $ref: '#/components/schemas/AppQuotation' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/quotations/{id}:
+    get:
+      tags: [App]
+      operationId: appQuotation
+      summary: One quotation (owner only)
+      description: |
+        404 "Quotation not found." unless the quotation is visible now, was accepted by the customer, or was shown to
+        the customer before (then `status` says what happened: `not_selected`, `expired` or `withdrawn`).
+      security: [{ customerToken: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Quotation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties: { data: { $ref: '#/components/schemas/AppQuotation' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/quotations/{id}/accept:
+    post:
+      tags: [App]
+      operationId: appAcceptQuotation
+      summary: Accept a quotation directly (owner only; Idempotency-Key required)
+      description: |
+        Creates an accepted line and a booking (`source: quotation`, status `pending_confirmation`) in one transaction
+        at the customer price plus the chosen optional extras, asks the partner to confirm, supersedes the service's
+        other quotations (their partners are told) and notifies the executive.
+        Errors: 422 `errors.version` "Send the quotation version you reviewed."; 422 `errors.optionalIds` "An optional
+        extra does not belong to this quotation."; 404 when the quotation was never shown to the customer;
+        409 `errors.version` "The partner updated this quotation. Please review it again."; 409 "This quotation has
+        expired."; 409 "This service already has a booking."; 409 "The service was cancelled."; 409 "This quotation is
+        no longer available." (hidden, in revision, pricing pending, event closed).
+      security: [{ customerToken: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, description: The `version` of the AppQuotation the customer reviewed }
+                optionalIds: { type: array, items: { type: string }, description: Ids from `optionalExtras` }
+      responses:
+        '200':
+          description: The booking created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [booking]
+                    properties:
+                      booking: { $ref: '#/components/schemas/AppBooking' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6859,9 +6999,10 @@ components:
         serviceCategoryId: { type: string }
         status: { $ref: '#/components/schemas/AppServiceRequestStatus' }
         answers: { type: object, additionalProperties: true }
-        statusMessage: { type: [string, 'null'], description: '"Booked with {partner}." once the booking is confirmed, else "Accepted in {title} – awaiting confirmation." while a proposal acceptance is live, else null' }
+        statusMessage: { type: [string, 'null'], description: '"Booked with {partner}." once the booking is confirmed, else "Accepted in {title} – awaiting confirmation." while a proposal acceptance is live, else "You accepted {title} – awaiting confirmation." for a direct acceptance, else "{n} quotation(s) ready to compare." (M3b), else null' }
         preferredPartnerId: { type: [string, 'null'] }
-        acceptedQuotationId: { type: 'null', description: Retired in M2; always null }
+        acceptedQuotationId: { type: [string, 'null'], description: 'M3b: the quotation the customer accepted directly, while that acceptance is live' }
+        customerQuotationCount: { type: integer, description: 'M3b: quotations the customer can see for this service now' }
         acceptedProposalId: { type: [string, 'null'], description: The proposal whose acceptance covers this service and is not released }
         bookingId: { type: [string, 'null'], description: "The service's live booking, if any" }
         alternativePartnerRequested: { type: boolean }
@@ -6896,7 +7037,7 @@ components:
       properties:
         event: { $ref: '#/components/schemas/AppEvent' }
         serviceRequests: { type: array, items: { $ref: '#/components/schemas/AppServiceRequest' } }
-        availableQuotationCount: { type: integer, description: 'Packages of live, unexpired proposals the customer can respond to (0 for drafts)' }
+        availableQuotationCount: { type: integer, description: 'Packages of live, unexpired proposals the customer can respond to, plus the quotations the customer can see (M3b); 0 for drafts' }
         pendingActions:
           type: array
           items: { type: string }
@@ -7226,9 +7367,10 @@ components:
             eventName: { type: string }
             eventDate: { type: string, format: date }
             executive: { $ref: '#/components/schemas/UserRef' }
+            customerVisible: { type: boolean, description: 'M3b: the customer can see it in the app now' }
     QuotationDetail:
       type: object
-      required: [quotation, partner, event, serviceRequest, suggestedCommission, commissionSource, permissions]
+      required: [quotation, partner, event, serviceRequest, suggestedCommission, commissionSource, permissions, customerVisibility, acceptedByCustomer]
       properties:
         quotation: { $ref: '#/components/schemas/Quotation' }
         partner:
@@ -7258,6 +7400,17 @@ components:
         serviceRequest: { $ref: '#/components/schemas/ServiceRequestView' }
         suggestedCommission: { type: integer, description: Standard commission on the latest version; 0 without internal.finance.view }
         commissionSource: { type: string, description: 'e.g. "service category · 10%"; empty without internal.finance.view' }
+        customerVisibility: { $ref: '#/components/schemas/CustomerVisibility' }
+        acceptedByCustomer:
+          description: M3b. The live direct acceptance in the app (pricing `customerPrice` is what the customer sees), else null
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [at, bookingId, bookingReference]
+              properties:
+                at: { type: string, format: date-time }
+                bookingId: { type: [string, 'null'] }
+                bookingReference: { type: [string, 'null'] }
         permissions:
           type: object
           required: [review, approve, overridePrice, seeFinance]
@@ -7893,6 +8046,7 @@ components:
         quotationId: { type: [string, 'null'] }
         quotationVersion: { type: [integer, 'null'] }
         decisionId: { type: [string, 'null'] }
+        source: { type: string, enum: [proposal, quotation], description: 'M3b: `quotation` when the customer accepted a quotation directly (no proposal or decision)' }
         packageName: { type: [string, 'null'] }
         scope: { type: array, items: { type: string }, description: 'Inclusions, then "Optional: <title>" per selected extra' }
         selectedOptionalIds: { type: array, items: { type: string } }
@@ -8202,6 +8356,58 @@ components:
         reschedule_requested → modification_requested, and so does a confirmed booking with an open modification
         request; cancellation_requested, cancelled, completed as is.
       enum: [pending_confirmation, confirmed, modification_requested, cancellation_requested, cancelled, completed]
+    CustomerVisibility:
+      type: object
+      description: M3b. Whether the customer can see the quotation in the app, and why not.
+      required: [visible, reason, hiddenAt, hiddenByName, hiddenReason, firstShownAt]
+      properties:
+        visible: { type: boolean }
+        reason:
+          type: string
+          enum: [visible, not_approved, pricing_pending, expired, service_booked, service_cancelled, event_closed, hidden_by_staff, booking_cancelled]
+          description: The first rule that hides it (in this order of checks), else `visible`
+        hiddenAt: { type: [string, 'null'], format: date-time }
+        hiddenByName: { type: [string, 'null'] }
+        hiddenReason: { type: [string, 'null'] }
+        firstShownAt: { type: [string, 'null'], format: date-time, description: When the customer could first see it }
+    AppQuotation:
+      type: object
+      description: M3b. A quotation as the customer sees it. Prices are customer prices in paise, tax inclusive.
+      required: [id, reference, serviceRequestId, serviceCategoryId, version, status, partner, packageName, inclusions, exclusions, terms, optionalExtras, canAccept, statusMessage]
+      properties:
+        id: { type: string }
+        reference: { type: string }
+        serviceRequestId: { type: string }
+        serviceCategoryId: { type: string }
+        version: { type: integer, description: Send back as `version` when accepting }
+        status: { type: string, enum: [available, accepted, not_selected, expired, withdrawn] }
+        partner: { $ref: '#/components/schemas/AppPartnerSnapshot' }
+        packageName: { type: string }
+        summary: { type: [string, 'null'] }
+        inclusions: { type: array, items: { type: string } }
+        exclusions: { type: array, items: { type: string } }
+        terms: { type: array, items: { type: string }, description: 'The terms, one entry per line' }
+        cancellationTerms: { type: [string, 'null'] }
+        validUntil: { type: [string, 'null'], format: date }
+        submittedAt: { type: [string, 'null'], format: date-time }
+        price: { type: [integer, 'null'], description: 'Customer price (the accepted price for `accepted`); null when no longer priced' }
+        optionalExtras:
+          type: array
+          items:
+            type: object
+            required: [id, title, priceWithTax]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              description: { type: [string, 'null'] }
+              priceWithTax: { type: integer }
+        canAccept: { type: boolean }
+        statusMessage:
+          type: string
+          description: |
+            "Valid until {date}. Accept it to book this partner." · "You accepted this quotation. Booking {reference}
+            is being confirmed." · "You went ahead with another option for this service." · "This quotation has
+            expired." · "This quotation is no longer available."
     AppPartnerSnapshot:
       type: object
       description: Owner view; viewers get only partnerId, displayName and verified. Never a phone number.
@@ -8233,6 +8439,7 @@ components:
         serviceRequestId: { type: string }
         serviceCategoryId: { type: string }
         proposalId: { type: [string, 'null'] }
+        source: { type: string, enum: [proposal, quotation], description: 'M3b: `quotation` for a direct acceptance (`proposalId` null)' }
         partner: { $ref: '#/components/schemas/AppPartnerSnapshot' }
         packageName: { type: string }
         agreedAmount: { type: integer, description: 'Paise, tax inclusive' }

@@ -16,6 +16,7 @@ use App\Modules\Quotations\Domain\PricingStatus;
 use App\Modules\Quotations\Domain\QuotationStatus;
 use App\Modules\Quotations\Models\PricingDecision;
 use App\Modules\Quotations\Support\ActivePricing;
+use App\Modules\Quotations\Support\CustomerVisibility;
 use App\Modules\Quotations\Support\QuotationCommission;
 use App\Modules\Quotations\Support\QuotationNotifications;
 use App\Modules\Quotations\Support\QuotationRecipients;
@@ -139,6 +140,10 @@ final class SetCustomerPrice
                     Priority::High,
                     8,
                 );
+            }
+
+            if (! $needsApproval) {
+                CustomerVisibility::markShownIfVisible($q);
             }
 
             return ['pendingApproval' => $needsApproval];

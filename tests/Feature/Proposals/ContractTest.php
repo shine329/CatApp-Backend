@@ -79,7 +79,7 @@ it('counts respondable packages and reports accepted services for the app event 
     $sr = sourcingServiceRequest($s['event'], 'catering');
     expect(CustomerOffers::availableOptionCount($s['event']->id, $today))->toBe(0)
         ->and(CustomerOffers::acceptedByServiceRequest($s['event']->id))->toBe([
-            $sr->id => ['proposalId' => $s['proposal']->id, 'title' => 'Your wedding services'],
+            $sr->id => ['proposalId' => $s['proposal']->id, 'quotationId' => null, 'title' => 'Your wedding services'],
         ]);
 
     $summary = ProposalSummaries::forEvent($s['event']->id, $s['executive']);

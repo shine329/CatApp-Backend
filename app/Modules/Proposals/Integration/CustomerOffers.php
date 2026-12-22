@@ -34,23 +34,42 @@ final class CustomerOffers
         return $count;
     }
 
-    /** @return array<string, array{proposalId: string, title: string}> service request id => its unreleased acceptance */
+    /**
+     * M3b: a quotation accepted directly in the app has no proposal
+     * (`proposalId` null, `quotationId` set, `title` = its package name).
+     *
+     * @return array<string, array{proposalId: string|null, quotationId: string|null, title: string}> service request id => its unreleased acceptance
+     */
     public static function acceptedByServiceRequest(string $eventId): array
     {
         $rows = DB::table('accepted_lines as a')
-            ->join('proposal_versions as v', function ($join): void {
+            ->leftJoin('proposal_versions as v', function ($join): void {
                 $join->on('v.proposal_id', '=', 'a.proposal_id')->on('v.version', '=', 'a.proposal_version');
+            })
+            ->leftJoin('quotation_versions as qv', function ($join): void {
+                $join->on('qv.quotation_id', '=', 'a.quotation_id')->on('qv.version', '=', 'a.quotation_version');
             })
             ->where('a.event_id', $eventId)
             ->whereNull('a.released_at')
-            ->select(['a.service_request_id', 'a.proposal_id', 'v.customer_snapshot'])
+            ->select(['a.service_request_id', 'a.source', 'a.proposal_id', 'a.quotation_id', 'v.customer_snapshot', 'qv.content'])
             ->get();
 
         $out = [];
         foreach ($rows as $r) {
+            if ($r->source === 'quotation') {
+                $content = is_string($r->content) ? json_decode($r->content, true) : null;
+                $out[(string) $r->service_request_id] = [
+                    'proposalId' => null,
+                    'quotationId' => (string) $r->quotation_id,
+                    'title' => is_array($content) ? (string) ($content['packageName'] ?? '') : '',
+                ];
+
+                continue;
+            }
             $snapshot = is_string($r->customer_snapshot) ? json_decode($r->customer_snapshot, true) : null;
             $out[(string) $r->service_request_id] = [
                 'proposalId' => (string) $r->proposal_id,
+                'quotationId' => null,
                 'title' => is_array($snapshot) ? (string) ($snapshot['title'] ?? '') : '',
             ];
         }

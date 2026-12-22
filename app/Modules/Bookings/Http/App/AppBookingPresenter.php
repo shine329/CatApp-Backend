@@ -24,7 +24,8 @@ use Illuminate\Support\Facades\DB;
  * them to its camelCase enums).
  *
  *   - `Booking`: `{id, reference, eventId, serviceRequestId, serviceCategoryId,
- *     proposalId, partner, packageName, agreedAmount, status,
+ *     proposalId (null when accepted directly), source
+ *     (`proposal` | `quotation`, M3b), partner, packageName, agreedAmount, status,
  *     serviceDate, startTime, location, payments: [], paymentNote,
  *     termsAndConditions[], cancellationTerms, inclusions[], requests[],
  *     createdAt, confirmedAt, completedAt, reviewId, statusMessage, version}`;
@@ -237,6 +238,7 @@ final class AppBookingPresenter
             'serviceRequestId' => $b->service_request_id,
             'serviceCategoryId' => $b->service_category_id,
             'proposalId' => $b->proposal_id,
+            'source' => $b->source,
             'partner' => $snapshot,
             'packageName' => $b->package_name,
             'agreedAmount' => $b->agreed_amount,

@@ -49,6 +49,11 @@ use LogicException;
  *     assignee and history); otherwise a new task is opened;
  *   - `accepted_lines.booking_id` is set.
  *
+ * M3b: a quotation-source line (accepted directly in the app) has no
+ * proposal or decision: extras titles come from the quotation version, the
+ * booking gets `source = quotation` and the revision reads "Created from
+ * quotation {ref} v{n} (accepted in the app)".
+ *
  * Idempotent: a line that already has a booking returns it. A released line
  * is a programming error. A live booking on the same service → 409
  * "{title}: this service already has booking {ref}.". The caller recomputes
@@ -77,13 +82,18 @@ final class CreateBookingFromAcceptedLine
         }
 
         $event = Event::query()->findOrFail($line->event_id);
-        $proposal = Proposal::query()->findOrFail($line->proposal_id);
-        $decision = CustomerDecision::query()->findOrFail($line->decision_id);
+        $direct = $line->source === AcceptedLine::SOURCE_QUOTATION;
+        $proposal = $direct ? null : Proposal::query()->findOrFail((string) $line->proposal_id);
+        $decision = $direct ? null : CustomerDecision::query()->findOrFail((string) $line->decision_id);
         $quotation = Quotation::query()->findOrFail($line->quotation_id);
         $qContent = $quotation->versionRow($line->quotation_version)->content ?? [];
-        $pContent = ProposalVersion::query()->where('proposal_id', $line->proposal_id)->where('version', $line->proposal_version)->first()->content ?? [];
 
-        $extras = self::extras($pContent, $line);
+        if ($direct) {
+            $extras = self::quotationExtras($qContent, $line);
+        } else {
+            $pContent = ProposalVersion::query()->where('proposal_id', $line->proposal_id)->where('version', $line->proposal_version)->first()->content ?? [];
+            $extras = self::extras($pContent, $line);
+        }
         $scope = array_values(array_map('strval', array_filter((array) ($qContent['inclusions'] ?? []), 'is_scalar')));
         foreach ($extras as $title) {
             $scope[] = "Optional: {$title}";
@@ -99,6 +109,7 @@ final class CreateBookingFromAcceptedLine
             'service_category_id' => $line->service_category_id,
             'partner_id' => $line->partner_id,
             'accepted_line_id' => $line->id,
+            'source' => $direct ? 'quotation' : 'proposal',
             'proposal_id' => $line->proposal_id,
             'proposal_version' => $line->proposal_version,
             'proposal_line_id' => $line->line_id,
@@ -127,14 +138,17 @@ final class CreateBookingFromAcceptedLine
         BookingEffects::revision(
             $booking,
             RevisionKind::Created,
-            "Created from {$proposal->reference} v{$line->proposal_version} (".str_replace('_', ' ', $decision->kind->value).')',
+            $proposal !== null
+                ? "Created from {$proposal->reference} v{$line->proposal_version} (".str_replace('_', ' ', $decision->kind->value).')'
+                : "Created from quotation {$quotation->reference} v{$line->quotation_version} (accepted in the app)",
             null,
             ['agreedAmount' => $booking->agreed_amount, 'partnerPayable' => $booking->partner_payable],
             $actor,
             at: $at,
         );
         Audit::record('booking.created', $booking, after: [
-            'proposal' => $proposal->reference,
+            'source' => $booking->source,
+            'proposal' => $proposal?->reference,
             'version' => $line->proposal_version,
             'quotation' => $quotation->reference,
             'quotationVersion' => $line->quotation_version,
@@ -172,6 +186,31 @@ final class CreateBookingFromAcceptedLine
         $out = [];
         foreach ($line->optional_ids as $id) {
             if (isset($titles[$id]) && $titles[$id] !== '') {
+                $out[] = $titles[$id];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Titles of a directly accepted quotation's selected extras, from the
+     * quotation version (`optional_ids` are the quotation's extra ids).
+     *
+     * @param  array<mixed>  $content
+     * @return list<string>
+     */
+    private static function quotationExtras(array $content, AcceptedLine $line): array
+    {
+        $titles = [];
+        foreach ((array) ($content['optional'] ?? []) as $o) {
+            if (is_array($o)) {
+                $titles[(string) ($o['id'] ?? '')] = (string) ($o['title'] ?? '');
+            }
+        }
+        $out = [];
+        foreach ($line->optional_ids as $id) {
+            if (($titles[$id] ?? '') !== '') {
                 $out[] = $titles[$id];
             }
         }

@@ -37,10 +37,11 @@ final class BackfillBookings
                 if ($locked === null || $locked->released_at !== null || $locked->booking_id !== null) {
                     return;
                 }
-                $decision = CustomerDecision::query()->findOrFail($locked->decision_id);
                 $event = Event::query()->findOrFail($locked->event_id);
-                // As the live flow: the customer, named as the decision stored it ("{customer} via {staff}" when recorded by staff).
-                $actor = BookingActor::of('customer', $event->customer_id, $decision->actor_name);
+                // As the live flow: the customer, named as the decision stored it ("{customer} via {staff}" when recorded by staff);
+                // a quotation accepted directly in the app (M3b) has no decision.
+                $decision = $locked->decision_id !== null ? CustomerDecision::query()->findOrFail($locked->decision_id) : null;
+                $actor = BookingActor::of('customer', $event->customer_id, $decision !== null ? $decision->actor_name : 'Customer');
                 CreateBookingFromAcceptedLine::handle($locked, $actor, $locked->created_at);
                 $created++;
                 $events[$locked->event_id] = true;

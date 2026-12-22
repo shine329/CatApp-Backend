@@ -17,6 +17,7 @@ use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Support\CatalogNames;
 use App\Modules\Identity\Models\User;
+use App\Shared\Alerts\PartnerAlert;
 use App\Shared\Money\Money;
 use Illuminate\Support\Carbon;
 
@@ -44,6 +45,9 @@ final class BookingLifecycle
             self::service($booking).' on '.($booking->dateString() ?? 'date to be confirmed'),
             "confirm-request:{$booking->id}",
             $actor->user,
+            alert: PartnerAlert::BOOKING_CONFIRM_REQUEST,
+            // Every ask emails once; a retry of the same ask on an unchanged booking (same version, same day) does not.
+            alertKey: "{$booking->id}:v{$booking->version}:".BusinessDate::today(),
         );
         BookingEffects::activity($booking, "Asked partner to reconfirm {$booking->reference}", null, $actor);
     }
@@ -66,7 +70,7 @@ final class BookingLifecycle
 
         $title = "Booking confirmed: {$booking->reference}";
         $body = "{$service} on ".($booking->dateString() ?? 'TBC');
-        BookingEffects::notifyPartnerUsers($booking, $title, $body, "confirmed:{$booking->id}", $actor->user);
+        BookingEffects::notifyPartnerUsers($booking, $title, $body, "confirmed:{$booking->id}", $actor->user, alert: PartnerAlert::BOOKING_CONFIRMED);
         BookingEffects::notifyExecutive($booking, $title, $body, "confirmed-exec:{$booking->id}", $actor->user);
 
         $date = $booking->dateString();

@@ -10,6 +10,7 @@ use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
 use App\Modules\Quotations\Domain\PricingStatus;
 use App\Modules\Quotations\Models\PricingDecision;
+use App\Modules\Quotations\Support\CustomerVisibility;
 use App\Modules\Quotations\Support\ReviewLog;
 use App\Modules\Quotations\Support\StaffQuotations;
 use Illuminate\Support\Carbon;
@@ -75,6 +76,8 @@ final class DecideOverride
                 actor: $actor,
                 entityLabel: $q->reference,
             );
+            // Approved or rejected, nothing is pending any more: the quotation may now be customer-visible.
+            CustomerVisibility::markShownIfVisible($q);
         });
     }
 }

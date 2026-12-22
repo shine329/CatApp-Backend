@@ -271,6 +271,20 @@ Invitation and password-reset emails go through Resend's HTTP API, which works o
 
 If sending fails, the user is still invited and the error is in the service logs (search for `Invitation email failed`). Fix the settings, then resend the invitation.
 
+### Partner emails (M3b)
+
+Partners get an email for a new quotation request, when their quotation is shown to the customer, when the customer chose another offer, and for bookings (please confirm, confirmed, updated). Emails go to the partner's active users, or the partner's business email when it has no active users. They link to the partner workspace and never contain the customer's name, phone, email or venue.
+
+1. On the CatApp-Backend service → **Variables**, set the following, then click **Deploy**:
+   ```
+   PARTNER_PORTAL_URL=https://catapp-console.catapp7.workers.dev
+   PARTNER_ALERT_CHANNELS=email
+   ```
+   `PARTNER_PORTAL_URL` is where the links in partner emails point; without it they use `CONSOLE_URL`. `PARTNER_ALERT_CHANNELS` lists the channels (only `email` exists today; WhatsApp can be added later). Set it to an empty value to send no partner emails.
+2. **Partners only receive these emails once a Resend domain is verified** (step 4 above) and `MAIL_FROM_ADDRESS` uses that domain. With `onboarding@resend.dev`, Resend delivers only to your own Resend account address, so partners get nothing; the in-app notifications in the partner workspace still work.
+
+Emails are sent after the response, so a request never fails because of email. If sending fails, search the service logs for `Partner alert email failed` (the log has the partner id, never the address). Each email is sent at most once per event; the table `partner_alert_log` shows what was sent, skipped or failed.
+
 ## Google Maps (location-based partner matching)
 
 The console's place picker loads Google Maps with a **browser key** that the API hands out at

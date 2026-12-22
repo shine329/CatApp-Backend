@@ -14,6 +14,7 @@ use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
 use App\Modules\Partners\Models\PartnerService;
 use App\Modules\Partners\Models\ServicePartner;
+use App\Shared\Alerts\PartnerAlert;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -101,6 +102,8 @@ final class ReplacePartner
                 $actor,
                 link: '/partner/bookings',
                 partnerId: $oldPartnerId,
+                alert: PartnerAlert::BOOKING_CHANGED,
+                alertNote: 'CatApp has reassigned this booking to another partner. You no longer need to keep this date for it.',
             );
             if (in_array($booking->status, [BookingStatus::Confirmed, BookingStatus::Preparation], true)) {
                 BookingTransitions::set($booking, BookingStatus::RescheduleRequested, 'Awaiting new partner confirmation', $by);

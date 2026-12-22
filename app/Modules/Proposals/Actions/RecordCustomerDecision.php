@@ -7,6 +7,7 @@ namespace App\Modules\Proposals\Actions;
 use App\Modules\Audit\Audit;
 use App\Modules\Bookings\Actions\CreateBookingFromAcceptedLine;
 use App\Modules\Bookings\Support\BookingActor;
+use App\Modules\Bookings\Support\BookingEffects;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Models\Event;
@@ -27,6 +28,7 @@ use App\Modules\Proposals\Support\ProposalEffects;
 use App\Modules\Quotations\Actions\SupersedeCompetingQuotations;
 use App\Modules\Quotations\Domain\QuotationStatus;
 use App\Modules\Quotations\Models\Quotation;
+use App\Shared\Alerts\PartnerAlert;
 use App\Shared\Money\Money;
 use App\Shared\Money\ProposalCalculator;
 use App\Shared\StateMachine\StateMachine;
@@ -380,7 +382,9 @@ final class RecordCustomerDecision
             SupersedeCompetingQuotations::handle((string) $l['serviceRequestId'], $q->id);
 
             // M3: the booking (confirmation pending) with its `confirm-booking:{bookingId}` task and activity.
-            CreateBookingFromAcceptedLine::handle($line, $bookingActor);
+            $booking = CreateBookingFromAcceptedLine::handle($line, $bookingActor);
+            // M3b § B2: the partner is emailed to confirm the new booking (after commit, after the response).
+            BookingEffects::alertPartner($booking, PartnerAlert::BOOKING_CONFIRM_REQUEST, "created:{$booking->id}");
             Audit::record('proposal.line_accepted', $line, after: [
                 'proposal' => $p->reference,
                 'version' => $row->version,

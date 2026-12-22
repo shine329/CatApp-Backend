@@ -15,6 +15,7 @@ use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\Priority;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\User;
+use App\Shared\Alerts\PartnerAlert;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -113,6 +114,8 @@ final class RescheduleBooking
                 "New date {$date}. Please reconfirm availability.",
                 "reschedule:{$booking->id}:{$n}",
                 $actor,
+                alert: PartnerAlert::BOOKING_CHANGED,
+                alertNote: 'The booking was rescheduled. Please confirm your availability for the new date in the partner workspace.',
             );
             BookingEffects::customerOutbox($booking, BookingEffects::CUSTOMER_BOOKING_CHANGED, ['change' => 'rescheduled', 'serviceDate' => $date, 'startTime' => $booking->start_time]);
 

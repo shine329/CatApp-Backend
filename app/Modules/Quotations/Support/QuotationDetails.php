@@ -67,6 +67,9 @@ final class QuotationDetails
             'serviceRequest' => ServiceRequestPresenter::views([$sr])[0],
             'suggestedCommission' => $seeFinance ? $commission->amount : 0,
             'commissionSource' => $seeFinance ? $commission->label() : '',
+            // M3b § A4: what the customer sees (price = the active pricing's customerPrice) and a direct acceptance.
+            'customerVisibility' => CustomerVisibility::block($q),
+            'acceptedByCustomer' => CustomerVisibility::acceptedByCustomer($q),
             'permissions' => [
                 'review' => $viewer->hasAnyPermission('quotations.review'),
                 'approve' => $viewer->hasAnyPermission('quotations.approve'),

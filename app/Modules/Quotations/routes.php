@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Modules\Quotations\Http\Admin\CommissionRuleController;
 use App\Modules\Quotations\Http\Admin\QuotationController;
+use App\Modules\Quotations\Http\App\AppQuotationController;
 use App\Modules\Quotations\Http\Partner\PartnerQuotationController;
 use Illuminate\Support\Facades\Route;
 
@@ -29,6 +30,13 @@ Route::prefix('partner')->middleware('surface.partner')->group(function (): void
     Route::post('quotations/{id}/withdraw', [PartnerQuotationController::class, 'withdraw']);
 });
 
+// ---------------------------------------------------------------- customer app (M3b § A3)
+Route::prefix('app')->middleware('surface.app')->group(function (): void {
+    Route::get('service-requests/{id}/quotations', [AppQuotationController::class, 'index']);
+    Route::get('quotations/{id}', [AppQuotationController::class, 'show']);
+    Route::post('quotations/{id}/accept', [AppQuotationController::class, 'accept'])->middleware('idempotent:required');
+});
+
 // ---------------------------------------------------------------- staff
 Route::prefix('admin')->middleware('surface.admin')->group(function (): void {
     Route::prefix('quotations')->group(function (): void {
@@ -41,6 +49,7 @@ Route::prefix('admin')->middleware('surface.admin')->group(function (): void {
         Route::post('{id}/negotiation-notes', [QuotationController::class, 'negotiationNote'])->middleware('permission:quotations.review');
         Route::post('{id}/negotiated-versions', [QuotationController::class, 'negotiatedVersion'])->middleware(['permission:quotations.review', 'idempotent']);
         Route::post('{id}/pricing', [QuotationController::class, 'pricing'])->middleware('permission:quotations.review');
+        Route::post('{id}/customer-visibility', [QuotationController::class, 'customerVisibility'])->middleware('permission:quotations.review,quotations.approve');
         Route::post('{id}/pricing/{pricingId}/decision', [QuotationController::class, 'decideOverride'])->middleware('permission:pricing.override');
     });
 

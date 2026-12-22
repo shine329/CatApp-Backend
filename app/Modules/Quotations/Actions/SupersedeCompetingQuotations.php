@@ -68,6 +68,7 @@ final class SupersedeCompetingQuotations
                     "superseded:{$q->id}",
                     null,
                 );
+                QuotationNotifications::alertNotSelected($q);
             }
             SystemAudit::record('quotation.superseded', $q, $q->reference, before: ['status' => $before], after: ['status' => 'superseded']);
             QuotationActivity::system($q->event_id, 'quotation', $q->id, "{$q->reference} superseded", self::NOTE);

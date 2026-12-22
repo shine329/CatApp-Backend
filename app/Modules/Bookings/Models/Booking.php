@@ -34,12 +34,13 @@ use Illuminate\Support\Carbon;
  * @property string $service_category_id
  * @property string $partner_id
  * @property string $accepted_line_id
- * @property string $proposal_id
- * @property int $proposal_version
- * @property string $proposal_line_id
+ * @property string $source `proposal` | `quotation` (M3b: accepted directly in the app)
+ * @property string|null $proposal_id null for quotation-source bookings
+ * @property int|null $proposal_version
+ * @property string|null $proposal_line_id
  * @property string $quotation_id
  * @property int $quotation_version
- * @property string $decision_id
+ * @property string|null $decision_id null for quotation-source bookings
  * @property string $package_name quotation version `packageName`
  * @property list<string> $scope inclusions + "Optional: {title}" per extra
  * @property list<string> $selected_optional_ids `"{lineId}:{extraId}"`
@@ -88,6 +89,7 @@ class Booking extends Model
 
     protected $attributes = [
         'status' => 'confirmation_pending',
+        'source' => 'proposal',
         'scope' => '[]',
         'selected_optional_ids' => '[]',
         'location' => '',

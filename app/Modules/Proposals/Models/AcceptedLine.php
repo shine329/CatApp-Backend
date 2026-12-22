@@ -16,12 +16,18 @@ use LogicException;
  * `booking_id` (M3) and `released_at` / `released_reason` may change, and
  * rows are never deleted. One live (unreleased) row per service request.
  *
+ * M3b: `source = 'quotation'` rows come from a quotation the customer
+ * accepted directly in the app; they have no proposal, decision, package or
+ * proposal line, and pin `pricing_decision_id` instead.
+ *
  * @property string $id
- * @property string $decision_id
- * @property string $proposal_id
- * @property int $proposal_version
- * @property string $package_id
- * @property string $line_id
+ * @property string $source `proposal` | `quotation`
+ * @property string|null $decision_id null for quotation-source lines
+ * @property string|null $proposal_id null for quotation-source lines
+ * @property int|null $proposal_version
+ * @property string|null $package_id
+ * @property string|null $line_id
+ * @property string|null $pricing_decision_id quotation-source lines
  * @property string $event_id
  * @property string $service_request_id
  * @property string $service_category_id
@@ -41,8 +47,8 @@ use LogicException;
  * @property string|null $released_reason
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
- * @property-read Proposal $proposal
- * @property-read CustomerDecision $decision
+ * @property-read Proposal|null $proposal
+ * @property-read CustomerDecision|null $decision
  */
 class AcceptedLine extends Model
 {
@@ -55,7 +61,12 @@ class AcceptedLine extends Model
 
     protected $guarded = ['id'];
 
+    public const SOURCE_PROPOSAL = 'proposal';
+
+    public const SOURCE_QUOTATION = 'quotation';
+
     protected $attributes = [
+        'source' => self::SOURCE_PROPOSAL,
         'optional_ids' => '[]',
         'extras_amount' => 0,
     ];

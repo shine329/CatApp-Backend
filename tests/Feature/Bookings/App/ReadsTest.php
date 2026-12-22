@@ -15,7 +15,7 @@ use Illuminate\Support\Str;
 // M3 spec § 5: customer booking reads, app shape (digest § 2.9), status mapping (§ 4.4).
 
 const BOOKINGS_C_KEYS = [
-    'id', 'reference', 'eventId', 'serviceRequestId', 'serviceCategoryId', 'proposalId', 'partner',
+    'id', 'reference', 'eventId', 'serviceRequestId', 'serviceCategoryId', 'proposalId', 'source', 'partner',
     'packageName', 'agreedAmount', 'status', 'serviceDate', 'startTime', 'location', 'payments', 'paymentNote',
     'termsAndConditions', 'cancellationTerms', 'inclusions', 'requests', 'createdAt', 'confirmedAt', 'completedAt',
     'reviewId', 'statusMessage', 'version',

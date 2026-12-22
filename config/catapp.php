@@ -1,5 +1,7 @@
 <?php
 
+use App\Shared\Alerts\EmailChannel;
+
 /*
  * CatApp application settings. Values that staff will edit at runtime move to
  * `system_settings` in a later milestone; these are the defaults.
@@ -66,6 +68,21 @@ return [
         'payments' => [
             'default_advance_bp' => (int) env('PAYMENTS_DEFAULT_ADVANCE_BP', 3000),
             'advance_due_days' => (int) env('PAYMENTS_ADVANCE_DUE_DAYS', 3),
+        ],
+    ],
+
+    // M3b § B1: partner alerts outside the console. Links point to the partner workspace
+    // (defaults to the console URL). Channels: comma-separated names of `drivers`; empty = off.
+    // Email only reaches partners once a Resend domain is verified (docs/DEPLOY_RAILWAY.md).
+    'partner_portal_url' => rtrim((string) (env('PARTNER_PORTAL_URL') ?: env('CONSOLE_URL', 'http://localhost:4360')), '/'),
+
+    'partner_alerts' => [
+        'channels' => array_values(array_filter(array_map(
+            fn (string $c): string => strtolower(trim($c)),
+            explode(',', (string) env('PARTNER_ALERT_CHANNELS', 'email')),
+        ), fn (string $c): bool => $c !== '')),
+        'drivers' => [
+            'email' => EmailChannel::class,
         ],
     ],
 
