@@ -93,8 +93,9 @@ return [
     'mfa' => [
         'issuer' => env('MFA_ISSUER', 'CatApp Console'),
         // Opt-in exception to § 15 #9, asked for by the owner on 16 Dec 2026: a Super
-        // Admin who has NOT enrolled TOTP signs in with the password alone. Enrolled
-        // Super Admins and all other staff still need a code. Off unless set to true.
+        // Admin who has NOT enrolled TOTP signs in with the password alone; since 22 Dec 2026
+        // also an executive (customer_care only). Enrolled users and all other staff still
+        // need a code. Off unless set to true.
         'skip_super_admin' => filter_var(env('MFA_SKIP_SUPER_ADMIN', false), FILTER_VALIDATE_BOOL),
     ],
 

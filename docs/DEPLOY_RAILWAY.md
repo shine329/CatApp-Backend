@@ -189,7 +189,7 @@ php artisan catapp:create-user you@yourdomain.in "Your Name" --role=super_admin
 The second command prints a generated password once: store it in your
 password manager. First console sign-in asks you to set up an authenticator app.
 
-**Optional: no authenticator for the Super Admin.** Set `MFA_SKIP_SUPER_ADMIN=true` on the service and redeploy. A Super Admin who has not set up an authenticator then signs in with the password alone; each such sign-in is audited as `auth.mfa_skipped`. All other staff, and any Super Admin who has enrolled, still need a code. Remove the variable to require codes again.
+**Optional: no authenticator for the Super Admin and executives.** Set `MFA_SKIP_SUPER_ADMIN=true` on the service and redeploy. A Super Admin, or an executive whose only role is Customer Care Executive, who has not set up an authenticator then signs in with the password alone; each such sign-in is audited as `auth.mfa_skipped`. All other staff (including an executive who also holds another staff role), and anyone who has enrolled, still need a code. Remove the variable to require codes again.
 
 Roles, the catalogue, content and FAQs load automatically: every `api` start runs `php artisan catapp:seed-reference`. It adds missing roles, and loads the catalogue and content only while those tables are empty, so staff edits are never overwritten. To deliberately reset the seeded rows, run `php artisan db:seed --force` by hand.
 

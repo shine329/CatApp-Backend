@@ -44,6 +44,27 @@ it('keeps asking other staff for a code when the setting is on', function () {
     $this->getJson('/api/v1/auth/me')->assertUnauthorized();
 });
 
+it('signs a non-enrolled executive (customer care) in without a code when the setting is on', function () {
+    config(['catapp.mfa.skip_super_admin' => true]);
+    $user = staffUser(['customer_care']);
+
+    mfaSkipLogin($user->email)->assertOk()->assertJsonPath('data.mfaRequired', false);
+    $this->getJson('/api/v1/auth/me')->assertOk()->assertJsonPath('data.user.email', $user->email);
+});
+
+it('still asks an executive who also holds another staff role for a code', function () {
+    config(['catapp.mfa.skip_super_admin' => true]);
+    $user = staffUser(['customer_care', 'accounts']);
+
+    mfaSkipLogin($user->email)->assertOk()->assertJsonPath('data.mfaRequired', true);
+});
+
+it('still asks an executive for a code when the setting is off', function () {
+    $user = staffUser(['customer_care']);
+
+    mfaSkipLogin($user->email)->assertOk()->assertJsonPath('data.mfaRequired', true);
+});
+
 it('asks an enrolled super admin for their code even when the setting is on', function () {
     config(['catapp.mfa.skip_super_admin' => true]);
     [$user] = enrolledStaff(['super_admin']);

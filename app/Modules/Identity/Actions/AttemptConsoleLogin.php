@@ -56,7 +56,7 @@ final class AttemptConsoleLogin
         }
 
         if (self::skipsMfa($user)) {
-            Audit::record('auth.mfa_skipped', $user, after: ['reason' => 'MFA_SKIP_SUPER_ADMIN'], actor: $user, entityLabel: $user->email);
+            Audit::record('auth.mfa_skipped', $user, after: ['reason' => 'MFA_SKIP_SUPER_ADMIN', 'roles' => UserAdminRules::roleKeys($user)], actor: $user, entityLabel: $user->email);
             ($this->complete)($user, viaMfa: false);
 
             return ['mfaRequired' => false];
@@ -88,17 +88,24 @@ final class AttemptConsoleLogin
         ];
     }
 
+    /** Roles that may sign in without a code while the skip is on (owner's request, 16 and 22 Dec 2026). */
+    private const MFA_SKIP_ROLES = [UserAdminRules::SUPER_ADMIN, 'customer_care'];
+
     /**
      * `MFA_SKIP_SUPER_ADMIN=true` (config catapp.mfa.skip_super_admin): an internal
-     * Super Admin who has not enrolled TOTP signs in without a code. Once they
-     * enrol, the code is required again.
+     * Super Admin, or an executive (Customer Care Executive) whose roles are all in
+     * MFA_SKIP_ROLES, who has not enrolled TOTP signs in without a code. Anyone who
+     * also holds another staff role still needs a code. Once they enrol, the code is
+     * required again.
      */
     private static function skipsMfa(User $user): bool
     {
-        return config('catapp.mfa.skip_super_admin') === true
-            && $user->workspace === Workspace::Internal
-            && ! $user->mfaEnabled()
-            && $user->roles()->where('key', UserAdminRules::SUPER_ADMIN)->exists();
+        if (config('catapp.mfa.skip_super_admin') !== true || $user->workspace !== Workspace::Internal || $user->mfaEnabled()) {
+            return false;
+        }
+        $roles = UserAdminRules::roleKeys($user);
+
+        return $roles !== [] && (in_array(UserAdminRules::SUPER_ADMIN, $roles, true) || array_diff($roles, self::MFA_SKIP_ROLES) === []);
     }
 
     private static ?string $dummyHash = null;

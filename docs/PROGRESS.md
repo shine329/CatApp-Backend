@@ -234,7 +234,7 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 
 ## Opt-in: Super Admin without MFA (16 Dec 2026)
 
-At the owner's request, `MFA_SKIP_SUPER_ADMIN=true` (config `catapp.mfa.skip_super_admin`, off by default) lets a Super Admin who has not enrolled TOTP sign in with the password alone. This is an exception to § 15 #9. Each such sign-in writes `auth.mfa_skipped` to the audit log. Other staff, and enrolled Super Admins, still need a code. Covered by `tests/Feature/Identity/MfaSkipSuperAdminTest.php`. Remove the variable before real customers use the system.
+At the owner's request, `MFA_SKIP_SUPER_ADMIN=true` (config `catapp.mfa.skip_super_admin`, off by default) lets a Super Admin who has not enrolled TOTP sign in with the password alone. This is an exception to § 15 #9. Each such sign-in writes `auth.mfa_skipped` to the audit log. Other staff, and enrolled Super Admins, still need a code. Since 22 Dec 2026 the same setting also covers executives whose only role is `customer_care`. Covered by `tests/Feature/Identity/MfaSkipSuperAdminTest.php`. Remove the variable before real customers use the system.
 
 ## Client integration (16 Dec 2026)
 
