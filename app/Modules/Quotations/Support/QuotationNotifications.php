@@ -6,6 +6,7 @@ namespace App\Modules\Quotations\Support;
 
 use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\CatalogNames;
+use App\Modules\Events\Support\Outbox;
 use App\Modules\Quotations\Domain\PricingStatus;
 use App\Modules\Quotations\Models\PricingDecision;
 use App\Modules\Quotations\Models\Quotation;
@@ -45,6 +46,24 @@ final class QuotationNotifications
             actionPath: "/partner/quotations/{$q->id}",
             dedupeKey: "quotation-visible:{$q->id}",
         ));
+    }
+
+    /** "New quotation for {service}" in the customer's app, once per quotation; no partner name or price. */
+    public static function notifyCustomer(Quotation $q): void
+    {
+        $customerId = Event::query()->whereKey($q->event_id)->value('customer_id');
+        if (! is_string($customerId)) {
+            return;
+        }
+        Outbox::toCustomer(
+            'quotationPublished',
+            $customerId,
+            'New quotation for '.CatalogNames::service($q->service_category_id),
+            'A service partner’s offer is ready to review.',
+            "/events/{$q->event_id}/services/{$q->service_request_id}/quotations/{$q->id}",
+            "quotation-visible:{$q->id}",
+            ['eventId' => $q->event_id, 'serviceRequestId' => $q->service_request_id, 'quotationId' => $q->id],
+        );
     }
 
     /** "Update on your quotation {ref}" (superseded: the customer chose another offer; the winner is never named). */

@@ -16,6 +16,7 @@ use App\Modules\Events\Models\Event;
 use App\Modules\Events\Support\AppEventAccess;
 use App\Modules\Events\Support\Errors;
 use App\Modules\Identity\Models\CustomerAccount;
+use App\Modules\Notifications\Support\CustomerNotifications;
 use App\Shared\Http\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,7 +24,7 @@ use Illuminate\Http\Request;
 /**
  * Chat in the customer app, `/api/v1/app` (design § 5.3). One conversation
  * per submitted event plus one general one. Another customer's conversation
- * is 404. New messages are found by asking again; nothing is pushed.
+ * is 404. New messages are found by asking again; a phone alert only says there is one.
  */
 final class AppConversationController
 {
@@ -100,7 +101,11 @@ final class AppConversationController
     /** `POST /app/conversations/{id}/read` `{messageId?}` */
     public function read(Request $request, string $id): JsonResponse
     {
-        MarkRead::handle($this->find($request, $id)[0], 'customer', $request->input('messageId'));
+        [$c, $customer] = $this->find($request, $id);
+        MarkRead::handle($c, 'customer', $request->input('messageId'));
+        if ($c->refresh()->customer_read_seq >= $c->last_seq) {
+            CustomerNotifications::conversationRead($customer->id, $c->id);
+        }
 
         return ApiResponse::noContent();
     }

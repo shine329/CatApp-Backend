@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.7.0-m4a
+  version: 0.8.0-m4b
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
@@ -79,6 +79,8 @@ tags:
     description: Published proposals and customer decisions in the customer app (M2)
   - name: Bookings
     description: Bookings, staff booking actions, customer change requests and reviews (M3)
+  - name: Notifications
+    description: The customer app's notification list; the same news is sent as phone alerts when Firebase is set up (M4)
   - name: Conversations
     description: Messages between CatApp and customers, and between CatApp and partners (M4)
   - name: Insights
@@ -292,8 +294,10 @@ paths:
     post:
       tags: [Devices]
       operationId: registerDevice
-      summary: Register the FCM push token for this device
+      summary: Register this device for phone alerts
       description: |
+        `fcmToken` is the Firebase installation id the app gets when it registers with Firebase Cloud Messaging.
+        Signing out removes it.
         Updates the device the bearer token is bound to (`installationId` is needed only for tokens without
         a device). A push token belongs to one device: it is removed from any other device first.
       security: [{ customerToken: [] }]
@@ -5542,6 +5546,40 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /app/notifications:
+    get:
+      tags: [Notifications]
+      operationId: appNotifications
+      summary: The customer’s latest 100 notifications, newest first
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/AppNotification' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /app/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: appReadAllNotifications
+      summary: Mark every notification as read
+      security: [{ customerToken: [] }]
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /app/notifications/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Notifications]
+      operationId: appReadNotification
+      summary: Mark one as read
+      security: [{ customerToken: [] }]
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /app/conversations:
     get:
       tags: [Conversations]
@@ -9178,6 +9216,18 @@ components:
         name: { type: string, maxLength: 80 }
         channel: { type: string, enum: [customer, partner, any] }
         body: { type: string, maxLength: 4000 }
+    AppNotification:
+      type: object
+      required: [id, type, title, body, createdAt, read, deepLink, eventId]
+      properties:
+        id: { type: string }
+        type: { type: string, description: 'careAssigned, clarificationRequested, supportUpdate, quotationPublished, quotationRevised, quotationExpiring, bookingConfirmed, bookingChanged, serviceCompleted, reviewRequest or message; more may be added' }
+        title: { type: string }
+        body: { type: string }
+        createdAt: { type: string, format: date-time }
+        read: { type: boolean }
+        deepLink: { type: [string, 'null'], description: 'App route to open' }
+        eventId: { type: [string, 'null'] }
     AppConversation:
       type: object
       required: [id, type, title, eventId, agent, unreadCount, lastMessagePreview, updatedAt]

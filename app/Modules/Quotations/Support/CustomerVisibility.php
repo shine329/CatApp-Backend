@@ -149,8 +149,8 @@ final class CustomerVisibility
     }
 
     /**
-     * Records the first time the quotation is customer-visible and emails the
-     * partner once ("Your quotation {ref} is now with the customer"). Call at
+     * Records the first time the quotation is customer-visible, notifies the
+     * customer and emails the partner once ("Your quotation {ref} is now with the customer"). Call at
      * the end of every write that can make a quotation visible (approve,
      * override approved, shown again). Runs in the caller's transaction; a
      * derived column, so the quotation's version is not bumped.
@@ -167,6 +167,7 @@ final class CustomerVisibility
             return false;
         }
         QuotationNotifications::alertVisible($q);
+        QuotationNotifications::notifyCustomer($q);
 
         return true;
     }

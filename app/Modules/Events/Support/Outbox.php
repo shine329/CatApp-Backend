@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace App\Modules\Events\Support;
 
 use App\Modules\Identity\Models\User;
+use App\Modules\Notifications\Push\CustomerPush;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
  * Records notification intents in `outbox_events` (spec § 9.3, decision 3),
- * inside the caller's transaction. Delivery, preferences and the inbox are
- * M4. The acting user is skipped, and a dedupe key already recorded for a
+ * inside the caller's transaction. Customer rows are the app's notification
+ * list and, once Firebase is set up, phone alerts (`CustomerPush`); staff
+ * delivery is still to come. The acting user is skipped, and a dedupe key already recorded for a
  * recipient is not recorded again (mock `notify`).
  */
 final class Outbox
@@ -56,14 +58,21 @@ final class Outbox
     /** @param array<string, mixed> $payload */
     public static function toCustomer(string $type, string $customerId, string $title, string $body, ?string $link, string $dedupeKey, array $payload = []): void
     {
-        self::insert($type, 'customer', $customerId, $title, $body, $link, $dedupeKey, $payload);
+        $id = self::insert($type, 'customer', $customerId, $title, $body, $link, $dedupeKey, $payload);
+        if ($id !== null) {
+            CustomerPush::queue($id);
+        }
     }
 
-    /** @param array<string, mixed> $payload */
-    private static function insert(string $type, string $recipientType, string $recipientId, string $title, string $body, ?string $link, string $dedupeKey, array $payload): void
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return string|null the new row, null when it was already recorded
+     */
+    private static function insert(string $type, string $recipientType, string $recipientId, string $title, string $body, ?string $link, string $dedupeKey, array $payload): ?string
     {
-        DB::table('outbox_events')->insertOrIgnore([
-            'id' => (string) Str::ulid(),
+        $id = (string) Str::ulid();
+        $inserted = DB::table('outbox_events')->insertOrIgnore([
+            'id' => $id,
             'type' => $type,
             'recipient_type' => $recipientType,
             'recipient_id' => $recipientId,
@@ -75,5 +84,7 @@ final class Outbox
             'created_at' => Carbon::now(),
             'dispatched_at' => null,
         ]);
+
+        return $inserted === 1 ? $id : null;
     }
 }

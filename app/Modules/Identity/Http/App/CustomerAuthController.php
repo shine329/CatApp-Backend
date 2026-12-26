@@ -72,6 +72,10 @@ final class CustomerAuthController
         $token = $account->currentAccessToken();
         if ($token instanceof PersonalAccessToken) {
             Audit::record('customer.signed_out', $account, after: ['deviceId' => $token->device_id]);
+            if ($token->device_id !== null) {
+                // No phone alerts after signing out.
+                Device::query()->whereKey($token->device_id)->update(['fcm_token' => null]);
+            }
             $token->delete();
         }
 

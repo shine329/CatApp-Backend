@@ -132,6 +132,7 @@ final class EventsCustomerEvents implements CustomerEvents
             'updated_at' => now(),
         ]);
         DB::table('booking_change_requests')->where('customer_id', $source->id)->update(['customer_id' => $target->id, 'updated_at' => now()]);
+        DB::table('outbox_events')->where('recipient_type', 'customer')->where('recipient_id', $source->id)->update(['recipient_id' => $target->id]);
         DB::table('reviews')->where('customer_id', $source->id)->update(['customer_id' => $target->id, 'updated_at' => now()]);
 
         return ['events' => $moved, 'bookings' => $bookings, 'payments' => 0, 'tickets' => 0, 'conversations' => MoveConversations::between($source, $target)];

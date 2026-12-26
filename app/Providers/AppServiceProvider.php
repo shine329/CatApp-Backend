@@ -17,6 +17,8 @@ use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Sms\LogSmsGateway;
 use App\Modules\Identity\Sms\Msg91SmsGateway;
 use App\Modules\Identity\Sms\SmsGateway;
+use App\Modules\Notifications\Push\FcmSender;
+use App\Modules\Notifications\Push\PushSender;
 use App\Modules\Proposals\Models\CustomerDecision;
 use App\Modules\Proposals\Models\Proposal;
 use App\Modules\Quotations\Models\CommissionRule;
@@ -36,6 +38,12 @@ final class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->singleton(PushSender::class, function (): PushSender {
+            $key = config('catapp.push.firebase_service_account');
+
+            return new FcmSender(is_string($key) ? $key : null);
+        });
+
         $this->app->singleton(SmsGateway::class, function (): SmsGateway {
             return match (config('catapp.sms.driver')) {
                 'log' => new LogSmsGateway,

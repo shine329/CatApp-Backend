@@ -86,6 +86,12 @@ return [
         ],
     ],
 
+    // Phone alerts to the customer app: the Firebase service account key (JSON text or base64).
+    // Empty = off. A secret: set it on the server only (docs/PHONE_ALERTS.md).
+    'push' => [
+        'firebase_service_account' => env('FIREBASE_SERVICE_ACCOUNT'),
+    ],
+
     'customer_tokens' => [
         'ttl_days' => 60,
     ],

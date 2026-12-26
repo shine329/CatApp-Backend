@@ -9,7 +9,7 @@ Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
 | Client integration (console + mobile app) | **Done (16 Dec 2026)** for M1 screens |
 | **M2 — Sourcing & offers** | **Done (17 Dec 2026)**, console and app connected and clicked through live on a local backend |
 | **M3 — Bookings** | **Done (20 Dec 2026)**, backend only; no money features by decision (see below); clients not yet connected |
-| M4 — Comms & notifications | **M4a conversations done (26 Dec 2026)**; tasks, support tickets and notification delivery not started |
+| M4 — Comms & notifications | **M4a conversations done (26 Dec 2026)**; **M4b customer notifications and phone alerts built (26 Dec 2026)**, sending needs the Firebase key; tasks, support tickets and staff/partner notification lists not started |
 | M5 — Insights & hardening | M5a dashboard and reports done (26 Dec 2026); calendar, search and hardening not started |
 
 ## M0 — Foundations
@@ -241,6 +241,16 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 - Clients poll. **No push, SMS, WhatsApp or email is sent**; `message` outbox rows are recorded only.
 - Files: the sender's own `message_attachment` uploads; readable only by the people in that conversation.
 - Not built: support tickets, tasks, notification delivery, retention cleanup.
+
+## M4b — Customer notifications and phone alerts (26 Dec 2026)
+
+- New module `app/Modules/Notifications`. `GET /app/notifications`, `POST /app/notifications/{id}/read`, `POST /app/notifications/read-all` serve the `outbox_events` customer rows. Rows from before this change start as read.
+- Phone alerts go through Firebase Cloud Messaging (HTTP v1) after commit and after the response, so no worker is needed. Off until `FIREBASE_SERVICE_ACCOUNT` is set; see `docs/PHONE_ALERTS.md`.
+- `devices.fcm_token` holds the Firebase installation id. It is cleared on sign-out and when Firebase says the app is gone; signed-out devices get nothing.
+- The customer's notification switches are respected. Text staff typed freely (messages, questions, reasons) is never put in the alert, only in the app.
+- New: the customer is told the first time a quotation becomes visible to them (`quotation-visible:{id}`).
+- At most once: an alert Firebase does not accept is logged and not retried later (one immediate retry on a 5xx).
+- Not verified: a real send to a real phone (no Firebase project yet).
 
 ## M5a — Dashboard and reports (26 Dec 2026)
 
