@@ -84,7 +84,7 @@ it('gives operations the whole picture', function () {
     $kpis = collect($d['kpis'])->pluck('value', 'key')->all();
 
     expect($d['persona'])->toBe('operations')
-        ->and($kpis)->toMatchArray(['new' => 3, 'unassigned' => 0, 'review' => 1, 'confirm' => 1, 'upcoming' => 1, 'overdue_tasks' => 1, 'gbv' => 10_584_000])
+        ->and($kpis)->toMatchArray(['new' => 3, 'unassigned' => 0, 'review' => 1, 'confirm' => 1, 'upcoming' => 1, 'overdue_tasks' => 1])->not->toHaveKey('gbv')
         ->and($d['finance'])->toBe(['grossBookingValue' => 10_584_000, 'platformRevenue' => 1_134_000, 'grossMarginBp' => 1071])
         ->and(collect($d['pipeline'])->sum('count'))->toBe(3)
         ->and(array_column($d['attention'], 'id'))->toBe([$s['soon']->id])

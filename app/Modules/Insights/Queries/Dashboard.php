@@ -77,7 +77,7 @@ final class Dashboard
 
         $out = [
             'persona' => $persona,
-            'kpis' => $this->kpis($persona, $viewer, $f, $overdue['page']->total(), $finance),
+            'kpis' => $this->kpis($persona, $viewer, $f, $overdue['page']->total()),
             'pipeline' => self::pipeline($viewer, $f),
             ...$this->eventLists($persona, $viewer, $f),
             'overdueInvitations' => $overdue['rows'],
@@ -110,10 +110,9 @@ final class Dashboard
     // ------------------------------------------------------------------ key figures
 
     /**
-     * @param  array{grossBookingValue: int, platformRevenue: int, grossMarginBp: int|null}|null  $finance
      * @return list<array<string, mixed>>
      */
-    private function kpis(string $persona, User $viewer, InsightFilters $f, int $overdueInvitations, ?array $finance): array
+    private function kpis(string $persona, User $viewer, InsightFilters $f, int $overdueInvitations): array
     {
         $notDraft = array_values(array_diff(EventStatus::values(), ['draft']));
         $open = array_values(array_diff($notDraft, ['completed', 'cancelled']));
@@ -152,15 +151,6 @@ final class Dashboard
                 self::partners('suspended', 'Suspended partners', $viewer, $f, ['accountStatus' => AccountStatus::Suspended->value]),
             ],
         };
-        if ($finance !== null && $persona !== 'care') {
-            $reports = $viewer->hasAnyPermission('reports.view') && $viewer->hasAnyPermission('reports.finance');
-            $kpis[] = [
-                ...self::kpi('gbv', 'Gross booking value', $finance['grossBookingValue'], $reports ? '/app/reports' : null,
-                    array_filter(['kind' => 'finance', 'from' => $f->from, 'to' => $f->to, 'service' => $f->serviceCategoryId]),
-                    hint: 'Customer price of bookings created in the period, without cancelled ones'),
-                'format' => 'money',
-            ];
-        }
 
         return array_values(array_filter($kpis));
     }
