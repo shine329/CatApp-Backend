@@ -24,7 +24,7 @@ use Illuminate\Validation\ValidationException;
  * spec § 4.2): open invitations (sent, viewed, accepted, clarification
  * requested) past their deadline, on events that are not cancelled and that
  * the caller can see. Rows are `InvitationView` + `eventReference`,
- * `eventName`, `serviceName`; search over partner name, event reference,
+ * `eventName`, `serviceName`; filter `serviceCategoryId`; search over partner name, event reference,
  * event name and service name; default order deadline ascending.
  */
 final class OverdueInvitations
@@ -53,6 +53,11 @@ final class OverdueInvitations
             ->where('quotation_requests.deadline', '<', Carbon::now())
             ->whereNull('events.cancelled_at');
         $this->visibility->scope($query, $viewer);
+        if (($service = $list->string('serviceCategoryId')) !== null) {
+            $query->whereExists(fn (QueryBuilder $q) => $q->selectRaw('1')->from('service_requests')
+                ->whereColumn('service_requests.id', 'quotation_requests.service_request_id')
+                ->where('service_requests.service_category_id', $service));
+        }
 
         $serviceName = DB::table('service_requests')
             ->join('service_categories', 'service_categories.id', '=', 'service_requests.service_category_id')

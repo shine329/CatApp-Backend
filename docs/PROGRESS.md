@@ -232,6 +232,14 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 - **Partner alerts by email** (`app/Shared/Alerts`): new quotation request, quotation shown to the customer, not selected, please confirm booking, booking confirmed, booking updated. Sent after commit and after the response, deduplicated in `partner_alert_log`, never containing the customer's name, phone, email or venue. `PARTNER_PORTAL_URL` and `PARTNER_ALERT_CHANNELS` (only `email` today) configure them; partners only receive them once a Resend domain is verified.
 - No new permissions.
 
+## M5a — Dashboard and reports (26 Dec 2026)
+
+- New read-only module `app/Modules/Insights`: `GET /admin/dashboard` (`dashboard.view`) and `GET /admin/reports/{events|quotations|care|partners|finance}` (`reports.view`; finance also `reports.finance`). No tables or permissions were added.
+- Everything is limited to the events the caller can see. Periods are whole IST days. A dashboard count with a link equals the total of the list it opens (tested).
+- Finance is booking value only; revenue and margin need `internal.finance.view`. There are no payment figures (owner decision, 20 Dec).
+- Left out because the records do not exist yet: unread messages, support tickets (M4). Search and the calendar are still to come in M5.
+- `GET /admin/quotation-requests/overdue` also takes `serviceCategoryId`.
+
 ## Opt-in: Super Admin without MFA (16 Dec 2026)
 
 At the owner's request, `MFA_SKIP_SUPER_ADMIN=true` (config `catapp.mfa.skip_super_admin`, off by default) lets a Super Admin who has not enrolled TOTP sign in with the password alone. This is an exception to § 15 #9. Each such sign-in writes `auth.mfa_skipped` to the audit log. Other staff, and enrolled Super Admins, still need a code. Since 22 Dec 2026 the same setting also covers executives whose only role is `customer_care`. Covered by `tests/Feature/Identity/MfaSkipSuperAdminTest.php`. Remove the variable before real customers use the system.

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.5.0-m3b
+  version: 0.6.0-m5a
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
@@ -79,6 +79,8 @@ tags:
     description: Published proposals and customer decisions in the customer app (M2)
   - name: Bookings
     description: Bookings, staff booking actions, customer change requests and reviews (M3)
+  - name: Insights
+    description: Staff dashboard and reports (M5)
 paths:
   /auth/login:
     post:
@@ -5478,6 +5480,67 @@ paths:
 
   # ---------------------------------------------------------------- changed M1/M2 paths (replace the existing entries)
 
+  # --- M5: insights
+  /admin/dashboard:
+    get:
+      tags: [Insights]
+      operationId: getDashboard
+      summary: Staff dashboard (dashboard.view)
+      description: |
+        Figures and lists for the caller's role, limited to the events they can see. A count with a `link` equals
+        the total of the list it opens. `finance` appears only with `dashboard.finance` and
+        `internal.finance.view`. Message, support and payment figures are not included.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date }, description: 'First day (IST), inclusive' }
+        - { name: to, in: query, schema: { type: string, format: date }, description: 'Last day (IST), inclusive' }
+        - { name: serviceCategoryId, in: query, schema: { type: string } }
+        - { name: location, in: query, schema: { type: string } }
+        - { name: executiveId, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Dashboard
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/DashboardData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/reports/{kind}:
+    get:
+      tags: [Insights]
+      operationId: getReport
+      summary: Management report (reports.view; finance also needs reports.finance)
+      description: |
+        Figures for the period on the events the caller can see; each metric carries its definition. In the finance
+        report, revenue and margin appear only with `internal.finance.view`.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [events, quotations, care, partners, finance] } }
+        - { name: from, in: query, schema: { type: string, format: date }, description: 'First day (IST), inclusive' }
+        - { name: to, in: query, schema: { type: string, format: date }, description: 'Last day (IST), inclusive' }
+        - { name: serviceCategoryId, in: query, schema: { type: string } }
+        - { name: location, in: query, schema: { type: string } }
+        - { name: executiveId, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ReportData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
 components:
   securitySchemes:
     customerToken:
@@ -5636,6 +5699,101 @@ components:
         Cache-Control: { $ref: '#/components/headers/PublicCacheControl' }
 
   schemas:
+    DashboardData:
+      type: object
+      required: [persona, kpis, pipeline, attention, upcoming, recentEnquiries, overdueInvitations, workload, activity, partnerPerformance, myTasks, partnerApplications]
+      properties:
+        persona: { type: string, enum: [operations, care, accounts, partner_relations] }
+        kpis:
+          type: array
+          items:
+            type: object
+            required: [key, label, value, format, tone]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              value: { type: integer }
+              format: { type: string, enum: [count, money] }
+              hint: { type: string }
+              link: { type: string, description: 'Console path of the matching list' }
+              query: { type: object, additionalProperties: { type: string } }
+              tone: { type: string, enum: [neutral, warning, danger, success] }
+        pipeline:
+          type: array
+          items:
+            type: object
+            required: [key, label, count]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              count: { type: integer }
+        attention: { type: array, items: { type: object }, description: 'Event rows (up to 8)' }
+        upcoming: { type: array, items: { type: object }, description: 'Event rows in the next 7 days (up to 8)' }
+        recentEnquiries: { type: array, items: { type: object }, description: 'Newest event rows (up to 6)' }
+        overdueInvitations: { type: array, items: { type: object }, description: 'Overdue quotation request rows (up to 8)' }
+        workload: { type: array, items: { type: object }, description: 'User, openEvents, openTasks, overdueTasks per event handler (tasks.view.team)' }
+        activity: { type: array, items: { type: object }, description: 'Newest activity entries, without detail (up to 12)' }
+        partnerPerformance: { type: array, items: { type: object }, description: 'Partner rows with response figures (partners.view, up to 6)' }
+        myTasks: { type: array, items: { type: object }, description: 'Open tasks of the caller (up to 8)' }
+        partnerApplications: { type: array, items: { type: object }, description: 'Partner rows waiting for review (partners.view, up to 8)' }
+        finance:
+          type: object
+          required: [grossBookingValue, platformRevenue, grossMarginBp]
+          properties:
+            grossBookingValue: { type: integer }
+            platformRevenue: { type: integer }
+            grossMarginBp: { type: [integer, 'null'] }
+    ReportData:
+      type: object
+      required: [kind, generatedAt, dataset, metrics, tables]
+      properties:
+        kind: { type: string, enum: [events, quotations, care, partners, finance] }
+        generatedAt: { type: string, format: date-time }
+        dataset: { type: string, const: live }
+        metrics:
+          type: array
+          items:
+            type: object
+            required: [key, label, value, format, definition]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              value: { type: [number, 'null'] }
+              format: { type: string, enum: [count, money, percent, hours, rating] }
+              definition: { type: string }
+        tables:
+          type: array
+          items:
+            type: object
+            required: [title, columns, rows]
+            properties:
+              title: { type: string }
+              columns:
+                type: array
+                items:
+                  type: object
+                  required: [key, label, format]
+                  properties:
+                    key: { type: string }
+                    label: { type: string }
+                    format: { type: string, enum: [text, count, money, percent, hours, rating] }
+              rows: { type: array, items: { type: object } }
+        series:
+          type: array
+          description: Totals per IST month
+          items:
+            type: object
+            required: [label, points]
+            properties:
+              label: { type: string }
+              points:
+                type: array
+                items:
+                  type: object
+                  required: [x, y]
+                  properties:
+                    x: { type: string, description: YYYY-MM }
+                    y: { type: integer }
     PartnerLogin:
       type: object
       required: [email, status, lastActiveAt]
