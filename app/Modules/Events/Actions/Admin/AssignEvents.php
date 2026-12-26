@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Events\Actions\Admin;
 
 use App\Modules\Audit\Audit;
+use App\Modules\Comms\Models\Conversation;
 use App\Modules\Customers\Actions\AssignCustomer;
 use App\Modules\Customers\Support\StaffDirectory;
 use App\Modules\Events\Domain\Priority;
@@ -84,6 +85,8 @@ final class AssignEvents
 
         $event->assigned_executive_id = $executive->id;
         $event->save();
+        // The customer's conversation about this event follows its executive.
+        Conversation::query()->where('event_id', $event->id)->where('channel', Conversation::CUSTOMER)->update(['assignee_id' => null]);
 
         $audit = Audit::record(
             'event.assigned',

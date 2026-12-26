@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Events\Integration;
 
+use App\Modules\Comms\Support\MessageAttachmentAccess;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Support\EventAttachments;
 use App\Modules\Files\Domain\LinkedFileAccess;
@@ -21,7 +22,8 @@ use Illuminate\Support\Facades\DB;
  *     requests) with visibility `customer|shared`;
  *   - a partner user may read service-request attachments with visibility
  *     `customer|partner|shared` of service requests their partner was invited
- *     to (invitation not withdrawn or expired, M2 spec § 7.6).
+ *     to (invitation not withdrawn or expired, M2 spec § 7.6);
+ *   - both may read files sent in their own conversations (M4).
  */
 final class EventFileAccess implements LinkedFileAccess
 {
@@ -51,13 +53,16 @@ final class EventFileAccess implements LinkedFileAccess
             ->join('events', 'events.id', '=', 'service_requests.event_id')
             ->where('service_request_attachments.attachment_id', $attachment->id)
             ->where('events.customer_id', $customerId)
-            ->exists();
+            ->exists() || MessageAttachmentAccess::customer((string) $customerId, $attachment);
     }
 
     private function partnerCanRead(User $user, Attachment $attachment): bool
     {
         if ($user->partner_id === null || ! in_array($attachment->visibility, self::PARTNER_VISIBILITIES, true)) {
             return false;
+        }
+        if (MessageAttachmentAccess::partner($user->partner_id, $attachment)) {
+            return true;
         }
 
         return DB::table('service_request_attachments')

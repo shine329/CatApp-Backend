@@ -6,6 +6,7 @@ namespace App\Modules\Quotations\Queries;
 
 use App\Modules\Bookings\Http\Partner\PartnerBookingPresenter;
 use App\Modules\Bookings\Http\Partner\PartnerBookingQuery;
+use App\Modules\Comms\Support\Unread;
 use App\Modules\Partners\Http\Partner\OwnProfileResource;
 use App\Modules\Partners\Models\ServicePartner;
 use App\Modules\Quotations\Domain\QuotationStatus;
@@ -83,7 +84,7 @@ final class PartnerWorkspace
      * `GET /partner/overview` — `PartnerOverview`. Bookings are live (M3):
      * `upcomingBookings` counts the partner's upcoming bookings (as
      * `/partner/bookings?filter=upcoming`) and `upcoming` lists the first five
-     * as partner `BookingRow`s. Messages arrive in M4 (0); settlements are not
+     * as partner `BookingRow`s. Settlements are not
      * built (M3 decision U2), so `outstandingSettlement` stays 0.
      *
      * @return array<string, mixed>
@@ -102,7 +103,7 @@ final class PartnerWorkspace
                 'underReview' => (clone $quotations)->whereIn('status', QuotationStatus::openValues())->count(),
                 'revisionRequested' => (clone $quotations)->where('status', QuotationStatus::RevisionRequested->value)->count(),
                 'upcomingBookings' => (clone $upcoming)->reorder()->count(),
-                'unreadMessages' => 0,
+                'unreadMessages' => Unread::forPartner($partner->id),
             ],
             'outstandingSettlement' => 0,
             'upcoming' => PartnerBookingPresenter::rows((clone $upcoming)->limit(5)->get()),

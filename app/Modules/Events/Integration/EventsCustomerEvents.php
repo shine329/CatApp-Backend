@@ -6,6 +6,7 @@ namespace App\Modules\Events\Integration;
 
 use App\Modules\Bookings\Http\Admin\BookingPresenter;
 use App\Modules\Bookings\Models\Booking;
+use App\Modules\Comms\Actions\MoveConversations;
 use App\Modules\Customers\Domain\CustomerEvents;
 use App\Modules\Customers\Models\Customer;
 use App\Modules\Events\Http\Admin\EventRowPresenter;
@@ -22,8 +23,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Customers port (spec § 4.3): row figures, the customer's event rows and
  * activity, customer-subject activity, booking rows and booked value (M3),
- * and merge moves. Payments, tickets and conversations stay zero (M3 has no
- * payments; the rest arrive in M4).
+ * and merge moves (conversations too, M4). Payments and tickets stay zero.
  */
 final class EventsCustomerEvents implements CustomerEvents
 {
@@ -134,7 +134,7 @@ final class EventsCustomerEvents implements CustomerEvents
         DB::table('booking_change_requests')->where('customer_id', $source->id)->update(['customer_id' => $target->id, 'updated_at' => now()]);
         DB::table('reviews')->where('customer_id', $source->id)->update(['customer_id' => $target->id, 'updated_at' => now()]);
 
-        return ['events' => $moved, 'bookings' => $bookings, 'payments' => 0, 'tickets' => 0, 'conversations' => 0];
+        return ['events' => $moved, 'bookings' => $bookings, 'payments' => 0, 'tickets' => 0, 'conversations' => MoveConversations::between($source, $target)];
     }
 
     /** Per customer: `booked_value` = Σ agreed amount of bookings not cancelled (M3). */

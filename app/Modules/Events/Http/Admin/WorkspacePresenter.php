@@ -8,6 +8,7 @@ use App\Modules\Bookings\Domain\BookingStatus;
 use App\Modules\Bookings\Http\Admin\BookingPresenter;
 use App\Modules\Bookings\Models\Booking;
 use App\Modules\Catalog\Http\Admin\EventCategoryResource;
+use App\Modules\Comms\Support\StaffConversations;
 use App\Modules\Customers\Http\Admin\UserRef;
 use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\NextAction;
@@ -23,9 +24,9 @@ use App\Modules\Quotations\Support\QuotationSummaries;
  * Console `EventWorkspace` (spec § 6.5, mock `getEventWorkspace`).
  * Quotations (submitted only, never partner drafts), proposals and customer
  * decisions come from the M2 modules (spec § 7.6); bookings are the M3
- * staff rows (`BookingPresenter::rows`); payments and conversations stay
- * empty (no payments in M3, decision U1; conversations M4); `financial` only
- * with `internal.finance.view`;
+ * staff rows (`BookingPresenter::rows`); conversations need `comms.view`;
+ * payments stay empty (decision U1); `financial` only with
+ * `internal.finance.view`;
  * customer phone/email only with `customers.contact.view`.
  */
 final class WorkspacePresenter
@@ -72,7 +73,7 @@ final class WorkspacePresenter
             'payments' => [],
             'tasks' => array_values(Task::query()->where('event_id', $event->id)->orderByDesc('created_at')->orderByDesc('id')->get()
                 ->map(fn (Task $t): array => $t->toConsole())->all()),
-            'conversations' => [],
+            'conversations' => $viewer->hasAnyPermission('comms.view') ? StaffConversations::forEvent($event->id, $viewer) : [],
             'activity' => array_values(ActivityEntry::query()->where('event_id', $event->id)
                 ->orderByDesc('created_at')->orderByDesc('id')->limit(self::ACTIVITY_LIMIT)->get()
                 ->map(fn (ActivityEntry $a): array => $a->toConsole())->all()),

@@ -7,6 +7,9 @@ namespace App\Providers;
 use App\Modules\Bookings\Models\Booking;
 use App\Modules\Bookings\Models\BookingChangeRequest;
 use App\Modules\Bookings\Models\Review;
+use App\Modules\Comms\Models\Conversation;
+use App\Modules\Comms\Models\Message;
+use App\Modules\Comms\Models\MessageTemplate;
 use App\Modules\Files\Models\Attachment;
 use App\Modules\Identity\Models\CustomerAccount;
 use App\Modules\Identity\Models\PersonalAccessToken;
@@ -81,6 +84,10 @@ final class AppServiceProvider extends ServiceProvider
             'booking' => Booking::class,
             'booking_change_request' => BookingChangeRequest::class,
             'review' => Review::class,
+            // M4 (Comms).
+            'conversation' => Conversation::class,
+            'message' => Message::class,
+            'message_template' => MessageTemplate::class,
         ]);
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);

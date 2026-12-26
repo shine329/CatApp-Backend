@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Customers\Http\Admin;
 
+use App\Modules\Comms\Support\StaffConversations;
 use App\Modules\Customers\Actions\AddCustomerNote;
 use App\Modules\Customers\Actions\AssignCustomer;
 use App\Modules\Customers\Actions\CreateCustomer;
@@ -57,7 +58,7 @@ final class CustomerController
             'bookings' => $events->bookingRows($customer, $viewer),
             'payments' => [],
             'tickets' => [],
-            'conversations' => [],
+            'conversations' => $viewer->hasAnyPermission('comms.view') ? StaffConversations::forCustomer($customer->id, $viewer) : [],
             'activity' => $events->activity($customer, $viewer, self::ACTIVITY_LIMIT),
             'possibleDuplicates' => $possible,
         ]);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Events\Http\App;
 
 use App\Modules\Bookings\Domain\BookingStatus;
+use App\Modules\Comms\Support\Unread;
 use App\Modules\Content\Domain\PublicImage;
 use App\Modules\Events\Domain\BusinessDate;
 use App\Modules\Events\Domain\TaskStatus;
@@ -278,7 +279,7 @@ final class AppEventPresenter
             'serviceRequests' => $serviceRequests,
             'availableQuotationCount' => $options + $quotations,
             'pendingActions' => $pending,
-            'unreadMessages' => 0,
+            'unreadMessages' => $e->is_draft ? 0 : Unread::forEvent($e->id),
         ];
     }
 

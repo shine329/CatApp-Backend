@@ -9,8 +9,8 @@ Milestones are defined in [`BACKEND_DESIGN.md`](BACKEND_DESIGN.md) § 13.
 | Client integration (console + mobile app) | **Done (16 Dec 2026)** for M1 screens |
 | **M2 — Sourcing & offers** | **Done (17 Dec 2026)**, console and app connected and clicked through live on a local backend |
 | **M3 — Bookings** | **Done (20 Dec 2026)**, backend only; no money features by decision (see below); clients not yet connected |
-| M4 — Comms & notifications | Not started |
-| M5 — Insights & hardening | Not started |
+| M4 — Comms & notifications | **M4a conversations done (26 Dec 2026)**; tasks, support tickets and notification delivery not started |
+| M5 — Insights & hardening | M5a dashboard and reports done (26 Dec 2026); calendar, search and hardening not started |
 
 ## M0 — Foundations
 
@@ -231,6 +231,16 @@ The 16 defaults of the M2 spec were adopted. The ones that shape behaviour:
 - **Staff (`/admin`)**: `POST quotations/{id}/customer-visibility` (hide with a reason / show again; `quotations.review` or `quotations.approve`); quotation list rows carry `customerVisible`, detail carries `customerVisibility` and `acceptedByCustomer`; bookings carry `source`.
 - **Partner alerts by email** (`app/Shared/Alerts`): new quotation request, quotation shown to the customer, not selected, please confirm booking, booking confirmed, booking updated. Sent after commit and after the response, deduplicated in `partner_alert_log`, never containing the customer's name, phone, email or venue. `PARTNER_PORTAL_URL` and `PARTNER_ALERT_CHANNELS` (only `email` today) configure them; partners only receive them once a Resend domain is verified.
 - No new permissions.
+
+## M4a — Conversations (26 Dec 2026)
+
+- New module `app/Modules/Comms`: customer ↔ CatApp and partner ↔ CatApp chat. Customers and partners never share a conversation.
+- One conversation per submitted event, one general one per customer, and one per partner + event + service request (`conversations.thread_key` is unique, so racing requests get the same one).
+- Staff need `comms.view` and see all with `events.view.all`, else their own events, what is assigned to them, and general customer chats nobody has taken. The conversation follows the event's executive when the event is reassigned.
+- Unread counts and "read" come from a last-read number per side. Internal notes, call logs and records of WhatsApp messages or emails sent elsewhere never reach the app or the partner portal.
+- Clients poll. **No push, SMS, WhatsApp or email is sent**; `message` outbox rows are recorded only.
+- Files: the sender's own `message_attachment` uploads; readable only by the people in that conversation.
+- Not built: support tickets, tasks, notification delivery, retention cleanup.
 
 ## M5a — Dashboard and reports (26 Dec 2026)
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CatApp API
-  version: 0.6.0-m5a
+  version: 0.7.0-m4a
   summary: One backend for the CatApp customer app and the staff/partner console.
   description: |
     Contract for both clients (design § 2: "the OpenAPI file in this repo is the contract").
@@ -79,6 +79,8 @@ tags:
     description: Published proposals and customer decisions in the customer app (M2)
   - name: Bookings
     description: Bookings, staff booking actions, customer change requests and reviews (M3)
+  - name: Conversations
+    description: Messages between CatApp and customers, and between CatApp and partners (M4)
   - name: Insights
     description: Staff dashboard and reports (M5)
 paths:
@@ -1100,7 +1102,7 @@ paths:
         Same ids → 422 "Choose two different customers."; blank reason → 422 "A reason is required.";
         either not visible → 404; either already merged → 409 "One of these records was already merged.";
         both app-linked → 409 "Both customers use the mobile app. Merge is not supported.".
-        Moves the source's events (later bookings, payments, tickets, conversations) to the target, copies its
+        Moves the source's events (bookings and conversations too; two general conversations are joined; payments and tickets do not exist yet) to the target, copies its
         notes plus a merge note, unites preferences, takes the source email when the target has none and the
         app link when only the source has one. The source becomes `merged`. Audit `customer.merged`.
       security: [{ consoleSession: [], xsrf: [] }]
@@ -3379,7 +3381,7 @@ paths:
       summary: Dashboard of the signed-in partner (partner.portal)
       description: |
         Counts of requests, quotations and upcoming bookings (as `/partner/bookings?filter=upcoming`); `upcoming` is the
-        first five of those bookings. `unreadMessages` stays 0 until M4; `outstandingSettlement` is always 0
+        first five of those bookings. `unreadMessages` counts unread messages from CatApp; `outstandingSettlement` is always 0
         (settlements are not built, M3 decision U2).
       security: [{ consoleSession: [] }]
       responses:
@@ -5540,6 +5542,442 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /app/conversations:
+    get:
+      tags: [Conversations]
+      operationId: appConversations
+      summary: The customer’s conversations, newest first
+      description: |
+        One per submitted event (prepared automatically, so it may be empty) and the general one once it has a message.
+        Nothing is pushed: ask again to see new messages.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/AppConversation' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Conversations]
+      operationId: appGeneralConversation
+      summary: Open the general conversation with CatApp
+      description: |
+        Created on first use, then the same one. 409 without a completed profile.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppConversation' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /app/conversations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Conversations]
+      operationId: appConversation
+      summary: One conversation
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppConversation' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/conversations/{id}/messages:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Conversations]
+      operationId: appMessages
+      summary: Messages, oldest first (the newest 500)
+      description: |
+        Internal notes, call logs and records of messages sent outside the app are never included.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/AppMessage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Conversations]
+      operationId: appSendMessage
+      summary: Send a message
+      description: |
+        Text (≤ 4000 characters) or a file is required. A repeated `clientId` returns the first message.
+        Files: ids of the account's own `message_attachment` uploads, at most 10. `kind` is a label; an unknown one becomes `text`.
+      security: [{ customerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { clientId: { type: string, maxLength: 64 }, text: { type: string, maxLength: 4000 }, attachmentIds: { type: array, maxItems: 10, items: { type: string } }, kind: { type: string } } }
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppMessage' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /app/conversations/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: appReadConversation
+      summary: Mark as read
+      security: [{ customerToken: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, properties: { messageId: { type: string, description: 'Last message shown; later ones stay unread' } } }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /app/events/{id}/conversation:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Conversations]
+      operationId: appEventConversation
+      summary: The conversation about an event
+      description: |
+        Created on first use. 409 for a draft.
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AppConversation' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/conversations:
+    get:
+      tags: [Conversations]
+      operationId: listConversations
+      summary: Staff inbox, newest first (comms.view)
+      description: |
+        At most 200. `events.view.all` sees every conversation; others see those assigned to them, those of their events, and
+        general customer conversations that are theirs or nobody's. The assignee is the person set on the conversation, else the event's executive.
+      security: [{ consoleSession: [] }]
+      parameters:
+        - { name: channel, in: query, schema: { type: string, enum: [customer, partner] } }
+        - { name: status, in: query, schema: { type: string, enum: [open, waiting, closed] } }
+        - { name: unread, in: query, schema: { type: boolean } }
+        - { name: assignedToMe, in: query, schema: { type: boolean } }
+        - { name: eventId, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string }, description: 'Customer, partner, event or message text' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/ConversationView' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Conversations]
+      operationId: openConversation
+      summary: Open or reuse a conversation; returns its id
+      description: |
+        The customer, partner and event must be visible to the caller. 409 when a colleague handles it, for a draft event or a merged customer.
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [channel], properties: { channel: { type: string, enum: [customer, partner] }, customerId: { type: string }, partnerId: { type: string }, eventId: { type: string }, serviceRequestId: { type: string } } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/conversations/unread-count:
+    get:
+      tags: [Conversations]
+      operationId: staffUnreadCount
+      summary: Unread messages in the caller’s own (or nobody’s) conversations
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: object, required: [count], properties: { count: { type: integer } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/conversations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Conversations]
+      operationId: getConversation
+      summary: Conversation with its messages (the newest 500)
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/ConversationThread' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/conversations/{id}/messages:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: sendMessage
+      summary: Send a message, add an internal note or log a call
+      description: |
+        Only `message` on `in_app` reaches the customer or partner. `whatsapp_manual` and `email_manual` record a message staff
+        sent elsewhere; CatApp sends nothing. Files: the caller's own `message_attachment` uploads; for a message they need the other side's visibility.
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageInput' }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/conversations/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: readConversation
+      summary: Mark as read for staff
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, properties: { messageId: { type: string, description: 'Last message shown; later ones stay unread' } } }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/conversations/{id}/assign:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: assignConversation
+      summary: Assign to a staff user with comms.view
+      description: |
+        Assigning the event to another executive hands the customer conversation to them.
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [userId], properties: { userId: { type: string } } }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/conversations/{id}/status:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: setConversationStatus
+      summary: Set open, waiting or closed
+      description: |
+        A new message from the customer or partner reopens it.
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [status], properties: { status: { type: string, enum: [open, waiting, closed] } } }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/message-templates:
+    get:
+      tags: [Conversations]
+      operationId: listMessageTemplates
+      summary: Saved replies (comms.view)
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/MessageTemplate' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Conversations]
+      operationId: createMessageTemplate
+      summary: Add a saved reply
+      security: [{ consoleSession: [], xsrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageTemplateInput' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/MessageTemplate' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/message-templates/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [Conversations]
+      operationId: updateMessageTemplate
+      summary: Change a saved reply
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageTemplateInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/MessageTemplate' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/conversations:
+    get:
+      tags: [Conversations]
+      operationId: partnerConversations
+      summary: The partner’s conversations with CatApp, newest first
+      description: |
+        Never a customer’s conversation.
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: '#/components/schemas/ConversationView' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Conversations]
+      operationId: partnerOpenConversation
+      summary: Open the partner’s general conversation; returns its id
+      security: [{ consoleSession: [], xsrf: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /partner/conversations/unread-count:
+    get:
+      tags: [Conversations]
+      operationId: partnerUnreadCount
+      summary: Unread messages from CatApp
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: object, required: [count], properties: { count: { type: integer } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /partner/conversations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Conversations]
+      operationId: partnerConversation
+      summary: Conversation with its messages
+      description: |
+        Without internal notes and call logs.
+      security: [{ consoleSession: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/ConversationThread' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /partner/conversations/{id}/messages:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: partnerSendMessage
+      summary: Send a message to CatApp
+      description: |
+        `kind` and `channel` are ignored.
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageInput' }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /partner/conversations/{id}/read:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Conversations]
+      operationId: partnerReadConversation
+      summary: Mark as read
+      security: [{ consoleSession: [], xsrf: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, properties: { messageId: { type: string, description: 'Last message shown; later ones stay unread' } } }
+      responses:
+        '204': { description: Done }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
 components:
   securitySchemes:
@@ -6085,7 +6523,7 @@ components:
         bookings: { type: array, description: 'BookingRow items of the events the caller can see, latest service date first, at most 200 (M3)', items: { $ref: '#/components/schemas/BookingRow' } }
         payments: { type: array, description: Always empty in M1, items: { type: object } }
         tickets: { type: array, description: Always empty in M1, items: { type: object } }
-        conversations: { type: array, description: Always empty in M1, items: { type: object } }
+        conversations: { type: array, items: { $ref: '#/components/schemas/ConversationView' }, description: 'Started conversations the caller can see; empty without comms.view' }
         activity: { type: array, description: 'ActivityEntry items, newest first, at most 100 (Events module)', items: { type: object } }
         possibleDuplicates: { type: array, items: { $ref: '#/components/schemas/CustomerRow' } }
     CustomerCreateInput:
@@ -7020,7 +7458,7 @@ components:
         bookings: { type: array, items: { $ref: '#/components/schemas/BookingRow' } }
         payments: { type: array, items: { type: object }, description: 'Always empty (payments are not built, M3 decision U1)' }
         tasks: { type: array, items: { $ref: '#/components/schemas/Task' } }
-        conversations: { type: array, items: { type: object }, description: Empty until M4 }
+        conversations: { type: array, items: { $ref: '#/components/schemas/ConversationView' }, description: 'Started conversations the caller can see; empty without comms.view' }
         activity: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ActivityEntry' } }
         financial:
           type: object
@@ -7203,7 +7641,7 @@ components:
             "Finish and submit your request" (draft), "Reply to CatApp's question" (clarification required) and
             "Review 1 option" / "Review {n} options" when availableQuotationCount > 0 and a service shows
             `quotations_available`, and "Rate your experience" while a completed booking of the event has no review (M3).
-        unreadMessages: { type: integer, description: '0 until M4' }
+        unreadMessages: { type: integer, description: 'Unread messages in the event conversation' }
     # --- M2: sourcing (M2 spec § 4.2, § 4.3, § 7.6)
     InvitationStatus:
       type: string
@@ -7701,7 +8139,7 @@ components:
             underReview: { type: integer }
             revisionRequested: { type: integer }
             upcomingBookings: { type: integer, description: Upcoming bookings (as /partner/bookings?filter=upcoming) }
-            unreadMessages: { type: integer, description: 0 until M4 }
+            unreadMessages: { type: integer, description: Unread messages from CatApp }
         outstandingSettlement: { type: integer, description: 'Always 0: settlements are not built (M3 decision U2)' }
         upcoming: { type: array, items: { $ref: '#/components/schemas/PartnerBookingRow' }, maxItems: 5 }
         recentRequests: { type: array, items: { $ref: '#/components/schemas/PartnerRequestView' }, maxItems: 5 }
@@ -8671,3 +9109,98 @@ components:
               - { type: object, required: [id], properties: { id: { type: string } } }
         careRating: { type: [integer, 'null'], minimum: 1, maximum: 5 }
         careComment: { type: [string, 'null'], maxLength: 1000 }
+    # --- M4: conversations
+    ConversationView:
+      type: object
+      required: [id, channel, title, status, unreadForStaff, unreadForPartner, lastMessageAt, lastMessagePreview]
+      properties:
+        id: { type: string }
+        channel: { type: string, enum: [customer, partner] }
+        title: { type: string }
+        customerId: { type: string }
+        customerName: { type: string }
+        partnerId: { type: string }
+        partnerName: { type: string }
+        eventId: { type: string }
+        eventReference: { type: string }
+        serviceRequestId: { type: string }
+        assigneeId: { type: string }
+        assigneeName: { type: string }
+        status: { type: string, enum: [open, waiting, closed] }
+        unreadForStaff: { type: integer }
+        unreadForPartner: { type: integer }
+        lastMessageAt: { type: string, format: date-time }
+        lastMessagePreview: { type: string }
+    ConversationMessage:
+      type: object
+      required: [id, conversationId, kind, topic, senderKind, senderName, text, attachments, sentAt, channel]
+      properties:
+        id: { type: string }
+        conversationId: { type: string }
+        kind: { type: string, enum: [message, internal_note, call_log, system] }
+        topic: { type: string, enum: [text, quotationClarification, quotationModification, bookingModification, complaint] }
+        senderKind: { type: string, enum: [staff, customer, partner, system] }
+        senderId: { type: string, description: Staff surface only }
+        senderName: { type: string }
+        text: { type: string }
+        attachments: { type: array, items: { $ref: '#/components/schemas/Attachment' } }
+        sentAt: { type: string, format: date-time }
+        channel: { type: string, enum: [in_app, whatsapp_manual, email_manual, phone] }
+        clientId: { type: string }
+        read: { type: boolean, description: 'Staff surface only: the customer or partner has seen it' }
+    ConversationThread:
+      type: object
+      required: [conversation, messages, canSeeInternal]
+      properties:
+        conversation: { $ref: '#/components/schemas/ConversationView' }
+        messages: { type: array, items: { $ref: '#/components/schemas/ConversationMessage' } }
+        canSeeInternal: { type: boolean }
+    MessageInput:
+      type: object
+      properties:
+        text: { type: string, maxLength: 4000 }
+        kind: { type: string, enum: [message, internal_note, call_log] }
+        channel: { type: string, enum: [in_app, whatsapp_manual, email_manual, phone] }
+        attachmentIds: { type: array, maxItems: 10, items: { type: string } }
+        clientId: { type: string, maxLength: 64 }
+    MessageTemplate:
+      type: object
+      required: [id, name, channel, body]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        channel: { type: string, enum: [customer, partner, any] }
+        body: { type: string }
+    MessageTemplateInput:
+      type: object
+      required: [name, body]
+      properties:
+        name: { type: string, maxLength: 80 }
+        channel: { type: string, enum: [customer, partner, any] }
+        body: { type: string, maxLength: 4000 }
+    AppConversation:
+      type: object
+      required: [id, type, title, eventId, agent, unreadCount, lastMessagePreview, updatedAt]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [event, support] }
+        title: { type: string }
+        eventId: { type: [string, 'null'] }
+        agent: { type: [object, 'null'], description: 'Who looks after it', properties: { id: { type: string }, name: { type: string }, designation: { type: string }, availability: { type: string } } }
+        unreadCount: { type: integer }
+        lastMessagePreview: { type: [string, 'null'] }
+        updatedAt: { type: string, format: date-time }
+    AppMessage:
+      type: object
+      required: [id, clientId, conversationId, sender, senderName, text, attachments, sentAt, deliveryState, kind]
+      properties:
+        id: { type: string }
+        clientId: { type: [string, 'null'] }
+        conversationId: { type: string }
+        sender: { type: string, enum: [customer, agent, system] }
+        senderName: { type: string }
+        text: { type: string }
+        attachments: { type: array, items: { $ref: '#/components/schemas/Attachment' } }
+        sentAt: { type: string, format: date-time }
+        deliveryState: { type: string, enum: [sent, read], description: 'read = staff opened it' }
+        kind: { type: string, enum: [text, quotationClarification, quotationModification, bookingModification, complaint] }
